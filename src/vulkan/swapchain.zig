@@ -186,31 +186,123 @@ pub const Swapchain = struct {
         // Wait for device to finish current operations
         _ = c.vkDeviceWaitIdle(device);
 
-        // Clean up old resources
+        // Store old swapchain handle
+        const old_swapchain = self.swapchain;
+
+        // Query swapchain support details
+        const support_details = try SwapchainSupportDetails.init(self.allocator, physical_device, surface);
+        defer support_details.deinit(self.allocator);
+
+        const surface_format = chooseSurfaceFormat(support_details.formats);
+        const present_mode = choosePresentMode(support_details.present_modes);
+        const extent = chooseExtent(support_details.capabilities, window);
+
+        var image_count = support_details.capabilities.minImageCount + 1;
+        if (support_details.capabilities.maxImageCount > 0 and image_count > support_details.capabilities.maxImageCount) {
+            image_count = support_details.capabilities.maxImageCount;
+        }
+
+        // Create swapchain create info with old swapchain
+        var create_info = c.VkSwapchainCreateInfoKHR{
+            .sType = c.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+            .surface = surface,
+            .minImageCount = image_count,
+            .imageFormat = surface_format.format,
+            .imageColorSpace = surface_format.colorSpace,
+            .imageExtent = extent,
+            .imageArrayLayers = 1,
+            .imageUsage = c.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            .preTransform = support_details.capabilities.currentTransform,
+            .compositeAlpha = c.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+            .presentMode = present_mode,
+            .clipped = c.VK_TRUE,
+            .oldSwapchain = old_swapchain, // Pass old swapchain for proper recreation
+            .imageSharingMode = undefined,
+            .queueFamilyIndexCount = undefined,
+            .pQueueFamilyIndices = undefined,
+            .flags = 0,
+            .pNext = null,
+        };
+
+        const queue_family_indices = [_]u32{ graphics_queue_family, present_queue_family };
+        if (graphics_queue_family != present_queue_family) {
+            create_info.imageSharingMode = c.VK_SHARING_MODE_CONCURRENT;
+            create_info.queueFamilyIndexCount = 2;
+            create_info.pQueueFamilyIndices = &queue_family_indices;
+        } else {
+            create_info.imageSharingMode = c.VK_SHARING_MODE_EXCLUSIVE;
+            create_info.queueFamilyIndexCount = 0;
+            create_info.pQueueFamilyIndices = null;
+        }
+
+        // Create new swapchain
+        var new_swapchain: c.VkSwapchainKHR = undefined;
+        const result = c.vkCreateSwapchainKHR(device, &create_info, null, &new_swapchain);
+        if (result != c.VK_SUCCESS) {
+            std.log.err("Failed to create swapchain during recreation. Error code: {}", .{result});
+            return error.SwapchainCreationFailed;
+        }
+
+        // Clean up old resources AFTER new swapchain is created
         for (self.image_views) |view| {
             c.vkDestroyImageView(device, view, null);
         }
         self.allocator.free(self.image_views);
         self.allocator.free(self.images);
-
-        const old_swapchain = self.swapchain;
-
-        // Create new swapchain
-        const new_swapchain = try init(
-            self.allocator,
-            physical_device,
-            device,
-            surface,
-            window,
-            graphics_queue_family,
-            present_queue_family,
-        );
-
-        // Destroy old swapchain
         c.vkDestroySwapchainKHR(device, old_swapchain, null);
 
-        // Update self
-        self.* = new_swapchain;
+        // Get new swapchain images
+        var actual_image_count: u32 = 0;
+        _ = c.vkGetSwapchainImagesKHR(device, new_swapchain, &actual_image_count, null);
+        const images = try self.allocator.alloc(c.VkImage, actual_image_count);
+        _ = c.vkGetSwapchainImagesKHR(device, new_swapchain, &actual_image_count, images.ptr);
+
+        // Create new image views
+        const image_views = try self.allocator.alloc(c.VkImageView, actual_image_count);
+        for (images, 0..) |image, i| {
+            const view_create_info = c.VkImageViewCreateInfo{
+                .sType = c.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .image = image,
+                .viewType = c.VK_IMAGE_VIEW_TYPE_2D,
+                .format = surface_format.format,
+                .components = c.VkComponentMapping{
+                    .r = c.VK_COMPONENT_SWIZZLE_IDENTITY,
+                    .g = c.VK_COMPONENT_SWIZZLE_IDENTITY,
+                    .b = c.VK_COMPONENT_SWIZZLE_IDENTITY,
+                    .a = c.VK_COMPONENT_SWIZZLE_IDENTITY,
+                },
+                .subresourceRange = c.VkImageSubresourceRange{
+                    .aspectMask = c.VK_IMAGE_ASPECT_COLOR_BIT,
+                    .baseMipLevel = 0,
+                    .levelCount = 1,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1,
+                },
+                .flags = 0,
+                .pNext = null,
+            };
+
+            const view_result = c.vkCreateImageView(device, &view_create_info, null, &image_views[i]);
+            if (view_result != c.VK_SUCCESS) {
+                // Clean up on failure
+                for (image_views[0..i]) |view| {
+                    c.vkDestroyImageView(device, view, null);
+                }
+                self.allocator.free(image_views);
+                self.allocator.free(images);
+                c.vkDestroySwapchainKHR(device, new_swapchain, null);
+                return error.ImageViewCreationFailed;
+            }
+        }
+
+        // Update self with new swapchain data
+        self.swapchain = new_swapchain;
+        self.images = images;
+        self.image_views = image_views;
+        self.format = surface_format.format;
+        self.extent = extent;
+
+        std.log.info("Swapchain recreated successfully with {} images", .{actual_image_count});
     }
 };
 

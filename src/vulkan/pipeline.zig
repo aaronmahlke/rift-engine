@@ -108,10 +108,11 @@ pub const Pipeline = struct {
         c.vkDestroyRenderPass(device, self.render_pass, null);
     }
 
-    /// Recreate framebuffers for new swapchain
+    /// Recreate framebuffers and depth buffer for new swapchain
     pub fn recreateFramebuffers(
         self: *Pipeline,
         device: c.VkDevice,
+        physical_device: c.VkPhysicalDevice,
         swapchain_extent: c.VkExtent2D,
         swapchain_image_views: []c.VkImageView,
     ) !void {
@@ -121,7 +122,19 @@ pub const Pipeline = struct {
         }
         self.allocator.free(self.framebuffers);
 
-        // Create new framebuffers (with depth attachment)
+        // Clean up old depth buffer
+        c.vkDestroyImageView(device, self.depth_image_view, null);
+        c.vkDestroyImage(device, self.depth_image, null);
+        c.vkFreeMemory(device, self.depth_image_memory, null);
+
+        // Create new depth buffer with new size
+        const depth_format = c.VK_FORMAT_D32_SFLOAT;
+        const depth_result = try createDepthImage(device, physical_device, swapchain_extent, depth_format);
+        self.depth_image = depth_result.image;
+        self.depth_image_memory = depth_result.memory;
+        self.depth_image_view = depth_result.image_view;
+
+        // Create new framebuffers (with new depth attachment)
         self.framebuffers = try createFramebuffers(
             self.allocator,
             device,
@@ -130,6 +143,8 @@ pub const Pipeline = struct {
             swapchain_image_views,
             self.depth_image_view,
         );
+
+        std.log.info("Recreated framebuffers and depth buffer for resize", .{});
     }
 };
 

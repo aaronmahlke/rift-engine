@@ -34,9 +34,9 @@ pub fn main() !void {
 
     // Create window
     c.glfwWindowHint(c.GLFW_CLIENT_API, c.GLFW_NO_API);
-    c.glfwWindowHint(c.GLFW_RESIZABLE, c.GLFW_FALSE);
+    c.glfwWindowHint(c.GLFW_RESIZABLE, c.GLFW_TRUE);
 
-    const window = c.glfwCreateWindow(800, 600, "Rift Engine - Triangle", null, null);
+    const window = c.glfwCreateWindow(800, 600, "Rift Engine - 3D Cube", null, null);
     if (window == null) {
         std.log.err("Failed to create GLFW window", .{});
         return;
@@ -205,6 +205,7 @@ pub fn main() !void {
                 );
                 try pipeline.recreateFramebuffers(
                     device.logical_device,
+                    device.physical_device,
                     swapchain.extent,
                     swapchain.image_views,
                 );
