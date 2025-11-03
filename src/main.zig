@@ -77,7 +77,7 @@ pub fn main() !void {
     defer device.deinit();
 
     // Create swapchain
-    const swapchain = try Swapchain.init(
+    var swapchain = try Swapchain.init(
         allocator,
         device.physical_device,
         device.logical_device,
@@ -89,7 +89,7 @@ pub fn main() !void {
     defer swapchain.deinit(device.logical_device);
 
     // Create graphics pipeline
-    const pipeline = try Pipeline.init(
+    var pipeline = try Pipeline.init(
         allocator,
         device.logical_device,
         swapchain.extent,
@@ -102,17 +102,25 @@ pub fn main() !void {
     var renderer = try Renderer.init(
         allocator,
         device.logical_device,
+        device.physical_device,
         device.queue_indices.graphics_family.?,
         @intCast(swapchain.images.len),
+        pipeline.descriptor_set_layout,
     );
     defer renderer.deinit(device.logical_device);
 
-    // Define triangle vertices (position + color)
+    const start_time = std.time.milliTimestamp();
+
+    // Define quad vertices (position + color) - demonstrates vertex reuse with indices
     const vertices = [_]Vertex{
-        Vertex{ .position = .{ 0.0, -0.5 }, .color = .{ 1.0, 0.0, 0.0 } }, // Top - Red
-        Vertex{ .position = .{ 0.5, 0.5 }, .color = .{ 0.0, 1.0, 0.0 } }, // Bottom-right - Green
-        Vertex{ .position = .{ -0.5, 0.5 }, .color = .{ 0.0, 0.0, 1.0 } }, // Bottom-left - Blue
+        Vertex{ .position = .{ -0.5, -0.5 }, .color = .{ 1.0, 0.0, 0.0 } }, // Top-left - Red
+        Vertex{ .position = .{ 0.5, -0.5 }, .color = .{ 0.0, 1.0, 0.0 } }, // Top-right - Green
+        Vertex{ .position = .{ 0.5, 0.5 }, .color = .{ 0.0, 0.0, 1.0 } }, // Bottom-right - Blue
+        Vertex{ .position = .{ -0.5, 0.5 }, .color = .{ 1.0, 1.0, 0.0 } }, // Bottom-left - Yellow
     };
+
+    // Define indices for 2 triangles that make a quad (reusing vertices)
+    const indices = [_]u16{ 0, 1, 2, 2, 3, 0 };
 
     // Create vertex buffer using staging buffer for efficient GPU memory transfer
     const vertex_data = std.mem.sliceAsBytes(&vertices);
@@ -126,6 +134,18 @@ pub fn main() !void {
     );
     defer vertex_buffer.deinit(device.logical_device);
 
+    // Create index buffer using staging buffer
+    const index_data = std.mem.sliceAsBytes(&indices);
+    const index_buffer = try buffer_module.createBufferWithData(
+        device.logical_device,
+        device.physical_device,
+        renderer.command_pool,
+        device.graphics_queue,
+        index_data,
+        c.VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+    );
+    defer index_buffer.deinit(device.logical_device);
+
     std.log.info("Rift Engine initialized! Press ESC to exit.", .{});
 
     // Main render loop
@@ -137,6 +157,11 @@ pub fn main() !void {
             break;
         }
 
+        // Update uniforms
+        const current_time = std.time.milliTimestamp();
+        const time = @as(f32, @floatFromInt(current_time - start_time)) / 1000.0;
+        try renderer.updateUniformBuffer(device.logical_device, time);
+
         // Draw frame
         renderer.drawFrame(
             device.logical_device,
@@ -147,13 +172,29 @@ pub fn main() !void {
             pipeline.framebuffers,
             swapchain.extent,
             pipeline.graphics_pipeline,
+            pipeline.pipeline_layout,
             vertex_buffer.buffer,
-            vertices.len,
+            @intCast(vertices.len),
+            index_buffer.buffer,
+            @intCast(indices.len),
         ) catch |err| {
             if (err == error.SwapchainOutOfDate) {
-                // For now, just log it. In a real app, we'd recreate the swapchain
-                std.log.warn("Swapchain out of date (window resize?)", .{});
-                break;
+                // Recreate swapchain for window resize
+                std.log.info("Recreating swapchain...", .{});
+                try swapchain.recreate(
+                    device.physical_device,
+                    device.logical_device,
+                    surface,
+                    window.?,
+                    device.queue_indices.graphics_family.?,
+                    device.queue_indices.present_family.?,
+                );
+                try pipeline.recreateFramebuffers(
+                    device.logical_device,
+                    swapchain.extent,
+                    swapchain.image_views,
+                );
+                continue;
             }
             return err;
         };

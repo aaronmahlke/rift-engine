@@ -172,6 +172,46 @@ pub const Swapchain = struct {
         self.allocator.free(self.images);
         c.vkDestroySwapchainKHR(device, self.swapchain, null);
     }
+
+    /// Recreate swapchain (e.g., for window resize)
+    pub fn recreate(
+        self: *Swapchain,
+        physical_device: c.VkPhysicalDevice,
+        device: c.VkDevice,
+        surface: c.VkSurfaceKHR,
+        window: *c.GLFWwindow,
+        graphics_queue_family: u32,
+        present_queue_family: u32,
+    ) !void {
+        // Wait for device to finish current operations
+        _ = c.vkDeviceWaitIdle(device);
+
+        // Clean up old resources
+        for (self.image_views) |view| {
+            c.vkDestroyImageView(device, view, null);
+        }
+        self.allocator.free(self.image_views);
+        self.allocator.free(self.images);
+
+        const old_swapchain = self.swapchain;
+
+        // Create new swapchain
+        const new_swapchain = try init(
+            self.allocator,
+            physical_device,
+            device,
+            surface,
+            window,
+            graphics_queue_family,
+            present_queue_family,
+        );
+
+        // Destroy old swapchain
+        c.vkDestroySwapchainKHR(device, old_swapchain, null);
+
+        // Update self
+        self.* = new_swapchain;
+    }
 };
 
 fn chooseSurfaceFormat(available_formats: []c.VkSurfaceFormatKHR) c.VkSurfaceFormatKHR {
@@ -217,4 +257,3 @@ fn chooseExtent(capabilities: c.VkSurfaceCapabilitiesKHR, window: *c.GLFWwindow)
         .height = std.math.clamp(actual_extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height),
     };
 }
-

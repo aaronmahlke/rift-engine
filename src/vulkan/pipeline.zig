@@ -8,6 +8,7 @@ pub const Vertex = extern struct {
 
 pub const Pipeline = struct {
     render_pass: c.VkRenderPass,
+    descriptor_set_layout: c.VkDescriptorSetLayout,
     pipeline_layout: c.VkPipelineLayout,
     graphics_pipeline: c.VkPipeline,
     framebuffers: []c.VkFramebuffer,
@@ -37,8 +38,12 @@ pub const Pipeline = struct {
         const frag_shader_module = try createShaderModule(device, frag_shader_code);
         defer c.vkDestroyShaderModule(device, frag_shader_module, null);
 
+        // Create descriptor set layout
+        const descriptor_set_layout = try createDescriptorSetLayout(device);
+        errdefer c.vkDestroyDescriptorSetLayout(device, descriptor_set_layout, null);
+
         // Create pipeline
-        const pipeline_layout = try createPipelineLayout(device);
+        const pipeline_layout = try createPipelineLayout(device, descriptor_set_layout);
         errdefer c.vkDestroyPipelineLayout(device, pipeline_layout, null);
 
         const graphics_pipeline = try createGraphicsPipeline(
@@ -64,6 +69,7 @@ pub const Pipeline = struct {
 
         return Pipeline{
             .render_pass = render_pass,
+            .descriptor_set_layout = descriptor_set_layout,
             .pipeline_layout = pipeline_layout,
             .graphics_pipeline = graphics_pipeline,
             .framebuffers = framebuffers,
@@ -78,7 +84,31 @@ pub const Pipeline = struct {
         self.allocator.free(self.framebuffers);
         c.vkDestroyPipeline(device, self.graphics_pipeline, null);
         c.vkDestroyPipelineLayout(device, self.pipeline_layout, null);
+        c.vkDestroyDescriptorSetLayout(device, self.descriptor_set_layout, null);
         c.vkDestroyRenderPass(device, self.render_pass, null);
+    }
+
+    /// Recreate framebuffers for new swapchain
+    pub fn recreateFramebuffers(
+        self: *Pipeline,
+        device: c.VkDevice,
+        swapchain_extent: c.VkExtent2D,
+        swapchain_image_views: []c.VkImageView,
+    ) !void {
+        // Clean up old framebuffers
+        for (self.framebuffers) |framebuffer| {
+            c.vkDestroyFramebuffer(device, framebuffer, null);
+        }
+        self.allocator.free(self.framebuffers);
+
+        // Create new framebuffers
+        self.framebuffers = try createFramebuffers(
+            self.allocator,
+            device,
+            self.render_pass,
+            swapchain_extent,
+            swapchain_image_views,
+        );
     }
 };
 
@@ -179,11 +209,38 @@ fn createRenderPass(device: c.VkDevice, swapchain_format: c.VkFormat) !c.VkRende
     return render_pass;
 }
 
-fn createPipelineLayout(device: c.VkDevice) !c.VkPipelineLayout {
+fn createDescriptorSetLayout(device: c.VkDevice) !c.VkDescriptorSetLayout {
+    const ubo_layout_binding = c.VkDescriptorSetLayoutBinding{
+        .binding = 0,
+        .descriptorType = c.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        .descriptorCount = 1,
+        .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT,
+        .pImmutableSamplers = null,
+    };
+
+    const layout_info = c.VkDescriptorSetLayoutCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 1,
+        .pBindings = &ubo_layout_binding,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    var descriptor_set_layout: c.VkDescriptorSetLayout = undefined;
+    const result = c.vkCreateDescriptorSetLayout(device, &layout_info, null, &descriptor_set_layout);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create descriptor set layout. Error code: {}", .{result});
+        return error.DescriptorSetLayoutCreationFailed;
+    }
+
+    return descriptor_set_layout;
+}
+
+fn createPipelineLayout(device: c.VkDevice, descriptor_set_layout: c.VkDescriptorSetLayout) !c.VkPipelineLayout {
     const pipeline_layout_info = c.VkPipelineLayoutCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 0,
-        .pSetLayouts = null,
+        .setLayoutCount = 1,
+        .pSetLayouts = &descriptor_set_layout,
         .pushConstantRangeCount = 0,
         .pPushConstantRanges = null,
         .flags = 0,

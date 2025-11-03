@@ -226,4 +226,3 @@ fn findMemoryType(
 
     return error.NoSuitableMemoryType;
 }
-

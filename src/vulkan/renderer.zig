@@ -1,5 +1,6 @@
 const std = @import("std");
 const c = @import("../c.zig");
+const Buffer = @import("buffer.zig").Buffer;
 
 const MAX_FRAMES_IN_FLIGHT = 2;
 
@@ -9,14 +10,19 @@ pub const Renderer = struct {
     image_available_semaphores: [MAX_FRAMES_IN_FLIGHT]c.VkSemaphore,
     render_finished_semaphores: [MAX_FRAMES_IN_FLIGHT]c.VkSemaphore,
     in_flight_fences: [MAX_FRAMES_IN_FLIGHT]c.VkFence,
+    descriptor_pool: c.VkDescriptorPool,
+    descriptor_sets: [MAX_FRAMES_IN_FLIGHT]c.VkDescriptorSet,
+    uniform_buffers: [MAX_FRAMES_IN_FLIGHT]Buffer,
     current_frame: u32,
     allocator: std.mem.Allocator,
 
     pub fn init(
         allocator: std.mem.Allocator,
         device: c.VkDevice,
+        physical_device: c.VkPhysicalDevice,
         graphics_queue_family: u32,
         swapchain_image_count: u32,
+        descriptor_set_layout: c.VkDescriptorSetLayout,
     ) !Renderer {
         // Create command pool
         const pool_info = c.VkCommandPoolCreateInfo{
@@ -105,6 +111,74 @@ pub const Renderer = struct {
             }
         }
 
+        // Create uniform buffers
+        const math = @import("../math.zig");
+        const ubo_size = @sizeOf(math.UniformBufferObject);
+        var uniform_buffers: [MAX_FRAMES_IN_FLIGHT]Buffer = undefined;
+        for (0..MAX_FRAMES_IN_FLIGHT) |i| {
+            uniform_buffers[i] = try Buffer.init(
+                device,
+                physical_device,
+                ubo_size,
+                c.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            );
+        }
+        errdefer for (uniform_buffers) |ub| ub.deinit(device);
+
+        // Create descriptor pool
+        const pool_size = c.VkDescriptorPoolSize{
+            .type = c.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .descriptorCount = MAX_FRAMES_IN_FLIGHT,
+        };
+        const desc_pool_info = c.VkDescriptorPoolCreateInfo{
+            .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            .poolSizeCount = 1,
+            .pPoolSizes = &pool_size,
+            .maxSets = MAX_FRAMES_IN_FLIGHT,
+            .flags = 0,
+            .pNext = null,
+        };
+        var descriptor_pool: c.VkDescriptorPool = undefined;
+        result = c.vkCreateDescriptorPool(device, &desc_pool_info, null, &descriptor_pool);
+        if (result != c.VK_SUCCESS) return error.DescriptorPoolCreationFailed;
+        errdefer c.vkDestroyDescriptorPool(device, descriptor_pool, null);
+
+        // Allocate descriptor sets
+        const layouts = [MAX_FRAMES_IN_FLIGHT]c.VkDescriptorSetLayout{ descriptor_set_layout, descriptor_set_layout };
+        const desc_alloc_info = c.VkDescriptorSetAllocateInfo{
+            .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = descriptor_pool,
+            .descriptorSetCount = MAX_FRAMES_IN_FLIGHT,
+            .pSetLayouts = &layouts,
+            .pNext = null,
+        };
+        var descriptor_sets: [MAX_FRAMES_IN_FLIGHT]c.VkDescriptorSet = undefined;
+        result = c.vkAllocateDescriptorSets(device, &desc_alloc_info, &descriptor_sets);
+        if (result != c.VK_SUCCESS) return error.DescriptorSetAllocationFailed;
+
+        // Update descriptor sets
+        for (0..MAX_FRAMES_IN_FLIGHT) |i| {
+            const buffer_info = c.VkDescriptorBufferInfo{
+                .buffer = uniform_buffers[i].buffer,
+                .offset = 0,
+                .range = ubo_size,
+            };
+            const descriptor_write = c.VkWriteDescriptorSet{
+                .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = descriptor_sets[i],
+                .dstBinding = 0,
+                .dstArrayElement = 0,
+                .descriptorType = c.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                .descriptorCount = 1,
+                .pBufferInfo = &buffer_info,
+                .pImageInfo = null,
+                .pTexelBufferView = null,
+                .pNext = null,
+            };
+            c.vkUpdateDescriptorSets(device, 1, &descriptor_write, 0, null);
+        }
+
         std.log.info("Renderer initialized with {} command buffers", .{swapchain_image_count});
 
         return Renderer{
@@ -113,12 +187,19 @@ pub const Renderer = struct {
             .image_available_semaphores = image_available_semaphores,
             .render_finished_semaphores = render_finished_semaphores,
             .in_flight_fences = in_flight_fences,
+            .descriptor_pool = descriptor_pool,
+            .descriptor_sets = descriptor_sets,
+            .uniform_buffers = uniform_buffers,
             .current_frame = 0,
             .allocator = allocator,
         };
     }
 
     pub fn deinit(self: Renderer, device: c.VkDevice) void {
+        for (self.uniform_buffers) |ub| {
+            ub.deinit(device);
+        }
+        c.vkDestroyDescriptorPool(device, self.descriptor_pool, null);
         for (0..MAX_FRAMES_IN_FLIGHT) |i| {
             c.vkDestroySemaphore(device, self.image_available_semaphores[i], null);
             c.vkDestroySemaphore(device, self.render_finished_semaphores[i], null);
@@ -126,6 +207,17 @@ pub const Renderer = struct {
         }
         self.allocator.free(self.command_buffers);
         c.vkDestroyCommandPool(device, self.command_pool, null);
+    }
+
+    pub fn updateUniformBuffer(self: Renderer, device: c.VkDevice, time: f32) !void {
+        const math = @import("../math.zig");
+        var ubo = math.UniformBufferObject{
+            .model = math.Mat4.rotateZ(time),
+            .view = math.Mat4.identity(),
+            .proj = math.Mat4.ortho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0),
+        };
+        const data = std.mem.asBytes(&ubo);
+        try self.uniform_buffers[self.current_frame].upload(device, data);
     }
 
     pub fn recordCommandBuffer(
@@ -137,8 +229,11 @@ pub const Renderer = struct {
         framebuffer: c.VkFramebuffer,
         extent: c.VkExtent2D,
         pipeline: c.VkPipeline,
+        pipeline_layout: c.VkPipelineLayout,
         vertex_buffer: c.VkBuffer,
         vertex_count: u32,
+        index_buffer: ?c.VkBuffer,
+        index_count: u32,
     ) !void {
         _ = device;
 
@@ -177,7 +272,7 @@ pub const Renderer = struct {
         c.vkCmdBeginRenderPass(command_buffer, &render_pass_info, c.VK_SUBPASS_CONTENTS_INLINE);
         c.vkCmdBindPipeline(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
-        // Set viewport and scissor dynamically (even though they're static in our case)
+        // Set viewport and scissor dynamically
         const viewport = c.VkViewport{
             .x = 0.0,
             .y = 0.0,
@@ -194,13 +289,30 @@ pub const Renderer = struct {
         };
         c.vkCmdSetScissor(command_buffer, 0, 1, &scissor);
 
+        // Bind descriptor sets
+        c.vkCmdBindDescriptorSets(
+            command_buffer,
+            c.VK_PIPELINE_BIND_POINT_GRAPHICS,
+            pipeline_layout,
+            0,
+            1,
+            &self.descriptor_sets[self.current_frame],
+            0,
+            null,
+        );
+
         // Bind vertex buffer
         const vertex_buffers = [_]c.VkBuffer{vertex_buffer};
         const offsets = [_]c.VkDeviceSize{0};
         c.vkCmdBindVertexBuffers(command_buffer, 0, 1, &vertex_buffers, &offsets);
 
-        // Draw the triangle
-        c.vkCmdDraw(command_buffer, vertex_count, 1, 0, 0);
+        // Draw with or without index buffer
+        if (index_buffer) |ib| {
+            c.vkCmdBindIndexBuffer(command_buffer, ib, 0, c.VK_INDEX_TYPE_UINT16);
+            c.vkCmdDrawIndexed(command_buffer, index_count, 1, 0, 0, 0);
+        } else {
+            c.vkCmdDraw(command_buffer, vertex_count, 1, 0, 0);
+        }
 
         c.vkCmdEndRenderPass(command_buffer);
 
@@ -211,7 +323,6 @@ pub const Renderer = struct {
         }
 
         _ = image_index; // Currently unused, but kept for future use
-        _ = self;
     }
 
     pub fn drawFrame(
@@ -224,8 +335,11 @@ pub const Renderer = struct {
         framebuffers: []c.VkFramebuffer,
         extent: c.VkExtent2D,
         pipeline: c.VkPipeline,
+        pipeline_layout: c.VkPipelineLayout,
         vertex_buffer: c.VkBuffer,
         vertex_count: u32,
+        index_buffer: ?c.VkBuffer,
+        index_count: u32,
     ) !void {
         // Wait for previous frame
         _ = c.vkWaitForFences(device, 1, &self.in_flight_fences[self.current_frame], c.VK_TRUE, std.math.maxInt(u64));
@@ -262,8 +376,11 @@ pub const Renderer = struct {
             framebuffers[image_index],
             extent,
             pipeline,
+            pipeline_layout,
             vertex_buffer,
             vertex_count,
+            index_buffer,
+            index_count,
         );
 
         // Submit command buffer
@@ -314,4 +431,3 @@ pub const Renderer = struct {
         self.current_frame = (self.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
     }
 };
-
