@@ -24,11 +24,11 @@ pub const Pipeline = struct {
         const render_pass = try createRenderPass(device, swapchain_format);
         errdefer c.vkDestroyRenderPass(device, render_pass, null);
 
-        // Load shaders
-        const vert_shader_code = try loadShaderFile(allocator, "src/shaders/vert.spv");
+        // Load shaders (compiled by build system to zig-out/shaders/)
+        const vert_shader_code = try loadShaderFile(allocator, "zig-out/shaders/vert.spv");
         defer allocator.free(vert_shader_code);
 
-        const frag_shader_code = try loadShaderFile(allocator, "src/shaders/frag.spv");
+        const frag_shader_code = try loadShaderFile(allocator, "zig-out/shaders/frag.spv");
         defer allocator.free(frag_shader_code);
 
         const vert_shader_module = try createShaderModule(device, vert_shader_code);

@@ -162,7 +162,6 @@ fn createLogicalDevice(
     const device_extensions = [_][*:0]const u8{
         "VK_KHR_swapchain",
         "VK_KHR_portability_subset",
-        "VK_KHR_get_physical_device_properties2", // Required by portability_subset
     };
 
     const device_features = c.VkPhysicalDeviceFeatures{

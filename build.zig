@@ -26,6 +26,42 @@ pub fn build(b: *std.Build) void {
     exe.linkSystemLibrary("glfw");
     exe.linkSystemLibrary("vulkan");
 
+    // Compile shaders
+    const shader_output_dir = b.fmt("{s}/shaders", .{b.install_prefix});
+
+    // Create shader output directory
+    const mkdir_cmd = b.addSystemCommand(&[_][]const u8{
+        "mkdir",
+        "-p",
+        shader_output_dir,
+    });
+
+    // Vertex shader
+    const vert_out = b.fmt("{s}/vert.spv", .{shader_output_dir});
+    const compile_vert = b.addSystemCommand(&[_][]const u8{
+        "glslangValidator",
+        "-V",
+        "src/shaders/triangle.vert",
+        "-o",
+        vert_out,
+    });
+    compile_vert.step.dependOn(&mkdir_cmd.step);
+
+    // Fragment shader
+    const frag_out = b.fmt("{s}/frag.spv", .{shader_output_dir});
+    const compile_frag = b.addSystemCommand(&[_][]const u8{
+        "glslangValidator",
+        "-V",
+        "src/shaders/triangle.frag",
+        "-o",
+        frag_out,
+    });
+    compile_frag.step.dependOn(&mkdir_cmd.step);
+
+    // Make exe compilation depend on shader compilation
+    exe.step.dependOn(&compile_vert.step);
+    exe.step.dependOn(&compile_frag.step);
+
     // This declares intent for the executable to be installed into the
     // install prefix when running `zig build` (i.e. when executing the default
     // step). By default the install prefix is `zig-out/` but can be overridden
