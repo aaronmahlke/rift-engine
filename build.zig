@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
     exe.addLibraryPath(.{ .cwd_relative = "/opt/homebrew/lib" });
     exe.addIncludePath(.{ .cwd_relative = "/opt/homebrew/include" });
     exe.linkSystemLibrary("glfw");
+    exe.linkSystemLibrary("vulkan");
 
     // This declares intent for the executable to be installed into the
     // install prefix when running `zig build` (i.e. when executing the default
