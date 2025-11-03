@@ -6,7 +6,8 @@ const Swapchain = @import("vulkan/swapchain.zig").Swapchain;
 const Pipeline = @import("vulkan/pipeline.zig").Pipeline;
 const Vertex = @import("vulkan/pipeline.zig").Vertex;
 const Renderer = @import("vulkan/renderer.zig").Renderer;
-const Buffer = @import("vulkan/buffer.zig").Buffer;
+const buffer_module = @import("vulkan/buffer.zig");
+const Buffer = buffer_module.Buffer;
 const debug = @import("vulkan/debug.zig");
 
 fn errorCallback(error_code: c_int, description: [*c]const u8) callconv(.c) void {
@@ -113,20 +114,17 @@ pub fn main() !void {
         Vertex{ .position = .{ -0.5, 0.5 }, .color = .{ 0.0, 0.0, 1.0 } }, // Bottom-left - Blue
     };
 
-    // Create vertex buffer
-    const vertex_buffer_size = @sizeOf(Vertex) * vertices.len;
-    const vertex_buffer = try Buffer.init(
+    // Create vertex buffer using staging buffer for efficient GPU memory transfer
+    const vertex_data = std.mem.sliceAsBytes(&vertices);
+    const vertex_buffer = try buffer_module.createBufferWithData(
         device.logical_device,
         device.physical_device,
-        vertex_buffer_size,
+        renderer.command_pool,
+        device.graphics_queue,
+        vertex_data,
         c.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-        c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
     );
     defer vertex_buffer.deinit(device.logical_device);
-
-    // Upload vertex data
-    const vertex_data = std.mem.sliceAsBytes(&vertices);
-    try vertex_buffer.upload(device.logical_device, vertex_data);
 
     std.log.info("Rift Engine initialized! Press ESC to exit.", .{});
 

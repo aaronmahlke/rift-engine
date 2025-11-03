@@ -89,7 +89,121 @@ pub const Buffer = struct {
 
         c.vkUnmapMemory(device, self.memory);
     }
+
+    /// Copy data from this buffer to another buffer using a command buffer
+    pub fn copyTo(
+        self: Buffer,
+        device: c.VkDevice,
+        command_pool: c.VkCommandPool,
+        queue: c.VkQueue,
+        dst_buffer: Buffer,
+    ) !void {
+        // Allocate temporary command buffer
+        const alloc_info = c.VkCommandBufferAllocateInfo{
+            .sType = c.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .level = c.VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandPool = command_pool,
+            .commandBufferCount = 1,
+            .pNext = null,
+        };
+
+        var command_buffer: c.VkCommandBuffer = undefined;
+        var result = c.vkAllocateCommandBuffers(device, &alloc_info, &command_buffer);
+        if (result != c.VK_SUCCESS) {
+            return error.CommandBufferAllocationFailed;
+        }
+        defer c.vkFreeCommandBuffers(device, command_pool, 1, &command_buffer);
+
+        // Begin command buffer
+        const begin_info = c.VkCommandBufferBeginInfo{
+            .sType = c.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = c.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            .pInheritanceInfo = null,
+            .pNext = null,
+        };
+
+        result = c.vkBeginCommandBuffer(command_buffer, &begin_info);
+        if (result != c.VK_SUCCESS) {
+            return error.CommandBufferBeginFailed;
+        }
+
+        // Copy buffer
+        const copy_region = c.VkBufferCopy{
+            .srcOffset = 0,
+            .dstOffset = 0,
+            .size = self.size,
+        };
+        c.vkCmdCopyBuffer(command_buffer, self.buffer, dst_buffer.buffer, 1, &copy_region);
+
+        // End command buffer
+        result = c.vkEndCommandBuffer(command_buffer);
+        if (result != c.VK_SUCCESS) {
+            return error.CommandBufferEndFailed;
+        }
+
+        // Submit command buffer
+        const submit_info = c.VkSubmitInfo{
+            .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1,
+            .pCommandBuffers = &command_buffer,
+            .waitSemaphoreCount = 0,
+            .pWaitSemaphores = null,
+            .pWaitDstStageMask = null,
+            .signalSemaphoreCount = 0,
+            .pSignalSemaphores = null,
+            .pNext = null,
+        };
+
+        result = c.vkQueueSubmit(queue, 1, &submit_info, null);
+        if (result != c.VK_SUCCESS) {
+            return error.QueueSubmitFailed;
+        }
+
+        // Wait for queue to finish
+        result = c.vkQueueWaitIdle(queue);
+        if (result != c.VK_SUCCESS) {
+            return error.QueueWaitFailed;
+        }
+    }
 };
+
+/// Helper function to create a buffer with data using a staging buffer
+pub fn createBufferWithData(
+    device: c.VkDevice,
+    physical_device: c.VkPhysicalDevice,
+    command_pool: c.VkCommandPool,
+    queue: c.VkQueue,
+    data: []const u8,
+    usage: c.VkBufferUsageFlags,
+) !Buffer {
+    // Create staging buffer
+    const staging_buffer = try Buffer.init(
+        device,
+        physical_device,
+        data.len,
+        c.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    );
+    defer staging_buffer.deinit(device);
+
+    // Upload data to staging buffer
+    try staging_buffer.upload(device, data);
+
+    // Create device-local buffer
+    const device_buffer = try Buffer.init(
+        device,
+        physical_device,
+        data.len,
+        usage | c.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        c.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+    );
+    errdefer device_buffer.deinit(device);
+
+    // Copy staging -> device buffer
+    try staging_buffer.copyTo(device, command_pool, queue, device_buffer);
+
+    return device_buffer;
+}
 
 fn findMemoryType(
     physical_device: c.VkPhysicalDevice,
