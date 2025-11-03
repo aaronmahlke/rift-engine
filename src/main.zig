@@ -4,7 +4,9 @@ const c = @import("c.zig");
 const Device = @import("vulkan/device.zig").Device;
 const Swapchain = @import("vulkan/swapchain.zig").Swapchain;
 const Pipeline = @import("vulkan/pipeline.zig").Pipeline;
+const Vertex = @import("vulkan/pipeline.zig").Vertex;
 const Renderer = @import("vulkan/renderer.zig").Renderer;
+const Buffer = @import("vulkan/buffer.zig").Buffer;
 
 fn errorCallback(error_code: c_int, description: [*c]const u8) callconv(.c) void {
     std.log.err("GLFW Error {}: {s}", .{ error_code, description });
@@ -87,6 +89,28 @@ pub fn main() !void {
     );
     defer renderer.deinit(device.logical_device);
 
+    // Define triangle vertices (position + color)
+    const vertices = [_]Vertex{
+        Vertex{ .position = .{ 0.0, -0.5 }, .color = .{ 1.0, 0.0, 0.0 } }, // Top - Red
+        Vertex{ .position = .{ 0.5, 0.5 }, .color = .{ 0.0, 1.0, 0.0 } }, // Bottom-right - Green
+        Vertex{ .position = .{ -0.5, 0.5 }, .color = .{ 0.0, 0.0, 1.0 } }, // Bottom-left - Blue
+    };
+
+    // Create vertex buffer
+    const vertex_buffer_size = @sizeOf(Vertex) * vertices.len;
+    const vertex_buffer = try Buffer.init(
+        device.logical_device,
+        device.physical_device,
+        vertex_buffer_size,
+        c.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    );
+    defer vertex_buffer.deinit(device.logical_device);
+
+    // Upload vertex data
+    const vertex_data = std.mem.sliceAsBytes(&vertices);
+    try vertex_buffer.upload(device.logical_device, vertex_data);
+
     std.log.info("Rift Engine initialized! Press ESC to exit.", .{});
 
     // Main render loop
@@ -108,6 +132,8 @@ pub fn main() !void {
             pipeline.framebuffers,
             swapchain.extent,
             pipeline.graphics_pipeline,
+            vertex_buffer.buffer,
+            vertices.len,
         ) catch |err| {
             if (err == error.SwapchainOutOfDate) {
                 // For now, just log it. In a real app, we'd recreate the swapchain

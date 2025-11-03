@@ -137,6 +137,8 @@ pub const Renderer = struct {
         framebuffer: c.VkFramebuffer,
         extent: c.VkExtent2D,
         pipeline: c.VkPipeline,
+        vertex_buffer: c.VkBuffer,
+        vertex_count: u32,
     ) !void {
         _ = device;
 
@@ -192,8 +194,13 @@ pub const Renderer = struct {
         };
         c.vkCmdSetScissor(command_buffer, 0, 1, &scissor);
 
-        // Draw the triangle (3 vertices, hardcoded in shader)
-        c.vkCmdDraw(command_buffer, 3, 1, 0, 0);
+        // Bind vertex buffer
+        const vertex_buffers = [_]c.VkBuffer{vertex_buffer};
+        const offsets = [_]c.VkDeviceSize{0};
+        c.vkCmdBindVertexBuffers(command_buffer, 0, 1, &vertex_buffers, &offsets);
+
+        // Draw the triangle
+        c.vkCmdDraw(command_buffer, vertex_count, 1, 0, 0);
 
         c.vkCmdEndRenderPass(command_buffer);
 
@@ -217,6 +224,8 @@ pub const Renderer = struct {
         framebuffers: []c.VkFramebuffer,
         extent: c.VkExtent2D,
         pipeline: c.VkPipeline,
+        vertex_buffer: c.VkBuffer,
+        vertex_count: u32,
     ) !void {
         // Wait for previous frame
         _ = c.vkWaitForFences(device, 1, &self.in_flight_fences[self.current_frame], c.VK_TRUE, std.math.maxInt(u64));
@@ -253,6 +262,8 @@ pub const Renderer = struct {
             framebuffers[image_index],
             extent,
             pipeline,
+            vertex_buffer,
+            vertex_count,
         );
 
         // Submit command buffer

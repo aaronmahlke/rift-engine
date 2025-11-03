@@ -1,6 +1,11 @@
 const std = @import("std");
 const c = @import("../c.zig");
 
+pub const Vertex = extern struct {
+    position: [2]f32,
+    color: [3]f32,
+};
+
 pub const Pipeline = struct {
     render_pass: c.VkRenderPass,
     pipeline_layout: c.VkPipelineLayout,
@@ -82,13 +87,13 @@ fn loadShaderFile(allocator: std.mem.Allocator, path: []const u8) ![]align(4) co
     defer file.close();
 
     const file_size = (try file.stat()).size;
-    
+
     // Allocate aligned memory for SPIR-V (needs 4-byte alignment)
     const buffer = try allocator.alignedAlloc(u8, @as(std.mem.Alignment, @enumFromInt(2)), file_size); // 2^2 = 4 bytes
     errdefer allocator.free(buffer);
 
     _ = try file.readAll(buffer);
-    
+
     return buffer;
 }
 
@@ -229,13 +234,36 @@ fn createGraphicsPipeline(
         frag_shader_stage_info,
     };
 
-    // Vertex input - we'll use hardcoded vertices in the shader for now
+    // Vertex input layout
+    const binding_description = c.VkVertexInputBindingDescription{
+        .binding = 0,
+        .stride = @sizeOf(Vertex),
+        .inputRate = c.VK_VERTEX_INPUT_RATE_VERTEX,
+    };
+
+    const attribute_descriptions = [_]c.VkVertexInputAttributeDescription{
+        // Position attribute
+        c.VkVertexInputAttributeDescription{
+            .binding = 0,
+            .location = 0,
+            .format = c.VK_FORMAT_R32G32_SFLOAT,
+            .offset = @offsetOf(Vertex, "position"),
+        },
+        // Color attribute
+        c.VkVertexInputAttributeDescription{
+            .binding = 0,
+            .location = 1,
+            .format = c.VK_FORMAT_R32G32B32_SFLOAT,
+            .offset = @offsetOf(Vertex, "color"),
+        },
+    };
+
     const vertex_input_info = c.VkPipelineVertexInputStateCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .vertexBindingDescriptionCount = 0,
-        .pVertexBindingDescriptions = null,
-        .vertexAttributeDescriptionCount = 0,
-        .pVertexAttributeDescriptions = null,
+        .vertexBindingDescriptionCount = 1,
+        .pVertexBindingDescriptions = &binding_description,
+        .vertexAttributeDescriptionCount = attribute_descriptions.len,
+        .pVertexAttributeDescriptions = &attribute_descriptions,
         .flags = 0,
         .pNext = null,
     };
@@ -392,4 +420,3 @@ fn createFramebuffers(
 
     return framebuffers;
 }
-
