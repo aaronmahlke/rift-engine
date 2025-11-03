@@ -7,6 +7,7 @@ const Pipeline = @import("vulkan/pipeline.zig").Pipeline;
 const Vertex = @import("vulkan/pipeline.zig").Vertex;
 const Renderer = @import("vulkan/renderer.zig").Renderer;
 const Buffer = @import("vulkan/buffer.zig").Buffer;
+const debug = @import("vulkan/debug.zig");
 
 fn errorCallback(error_code: c_int, description: [*c]const u8) callconv(.c) void {
     std.log.err("GLFW Error {}: {s}", .{ error_code, description });
@@ -41,9 +42,25 @@ pub fn main() !void {
     }
     defer c.glfwDestroyWindow(window);
 
+    // Check validation layer support if in debug mode
+    const use_validation = if (debug.enable_validation_layers) blk: {
+        const layers_supported = try debug.checkValidationLayerSupport(allocator);
+        if (!layers_supported) {
+            std.log.warn("Validation layers requested but not available - continuing without them", .{});
+        }
+        break :blk layers_supported;
+    } else false;
+
     // Create Vulkan instance
-    const instance = try createVulkanInstance(allocator);
+    const instance = try createVulkanInstance(allocator, use_validation);
     defer c.vkDestroyInstance(instance, null);
+
+    // Set up debug messenger
+    var debug_messenger: ?debug.DebugMessenger = null;
+    if (use_validation) {
+        debug_messenger = try debug.DebugMessenger.init(instance);
+    }
+    defer if (debug_messenger) |dm| dm.deinit();
 
     // Create surface
     var surface: c.VkSurfaceKHR = undefined;
@@ -148,7 +165,7 @@ pub fn main() !void {
     _ = c.vkDeviceWaitIdle(device.logical_device);
 }
 
-fn createVulkanInstance(allocator: std.mem.Allocator) !c.VkInstance {
+fn createVulkanInstance(allocator: std.mem.Allocator, use_validation: bool) !c.VkInstance {
     const app_info = c.VkApplicationInfo{
         .sType = c.VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = "Rift Engine",
@@ -171,15 +188,30 @@ fn createVulkanInstance(allocator: std.mem.Allocator) !c.VkInstance {
     }
     extensions[glfw_extension_count] = "VK_KHR_portability_enumeration";
 
+    // Add debug utils extension if validation layers are enabled
+    const total_extension_count = if (use_validation) extensions.len + 1 else extensions.len;
+    const all_extensions = try allocator.alloc([*c]const u8, total_extension_count);
+    defer allocator.free(all_extensions);
+
+    for (extensions, 0..) |ext, i| {
+        all_extensions[i] = ext;
+    }
+    if (use_validation) {
+        all_extensions[extensions.len] = "VK_EXT_debug_utils";
+    }
+
+    // Prepare debug messenger info for instance creation
+    var debug_create_info = debug.getDebugMessengerCreateInfo();
+
     const create_info = c.VkInstanceCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app_info,
-        .enabledExtensionCount = @intCast(extensions.len),
-        .ppEnabledExtensionNames = extensions.ptr,
-        .enabledLayerCount = 0,
-        .ppEnabledLayerNames = null,
+        .enabledExtensionCount = @intCast(all_extensions.len),
+        .ppEnabledExtensionNames = all_extensions.ptr,
+        .enabledLayerCount = if (use_validation) debug.validation_layers.len else 0,
+        .ppEnabledLayerNames = if (use_validation) &debug.validation_layers else null,
         .flags = c.VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR,
-        .pNext = null,
+        .pNext = if (use_validation) &debug_create_info else null,
     };
 
     var instance: c.VkInstance = undefined;

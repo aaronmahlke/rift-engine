@@ -112,6 +112,13 @@ pub const VkMemoryAllocateInfo = c_impl.VkMemoryAllocateInfo;
 pub const VkPhysicalDeviceMemoryProperties = c_impl.VkPhysicalDeviceMemoryProperties;
 pub const VkVertexInputBindingDescription = c_impl.VkVertexInputBindingDescription;
 pub const VkVertexInputAttributeDescription = c_impl.VkVertexInputAttributeDescription;
+pub const VkLayerProperties = c_impl.VkLayerProperties;
+pub const VkAllocationCallbacks = c_impl.VkAllocationCallbacks;
+pub const VkDebugUtilsMessengerEXT = c_impl.VkDebugUtilsMessengerEXT;
+pub const VkDebugUtilsMessengerCreateInfoEXT = c_impl.VkDebugUtilsMessengerCreateInfoEXT;
+pub const VkDebugUtilsMessageSeverityFlagsEXT = c_impl.VkDebugUtilsMessageSeverityFlagsEXT;
+pub const VkDebugUtilsMessageTypeFlagsEXT = c_impl.VkDebugUtilsMessageTypeFlagsEXT;
+pub const VkDebugUtilsMessengerCallbackDataEXT = c_impl.VkDebugUtilsMessengerCallbackDataEXT;
 
 // Vulkan constants
 pub const VK_SUCCESS = c_impl.VK_SUCCESS;
@@ -201,6 +208,14 @@ pub const VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = c_impl.VK_MEMORY_PROPERTY_HOST_
 pub const VK_VERTEX_INPUT_RATE_VERTEX = c_impl.VK_VERTEX_INPUT_RATE_VERTEX;
 pub const VK_FORMAT_R32G32_SFLOAT = c_impl.VK_FORMAT_R32G32_SFLOAT;
 pub const VK_FORMAT_R32G32B32_SFLOAT = c_impl.VK_FORMAT_R32G32B32_SFLOAT;
+pub const VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT = c_impl.VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+pub const VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT = c_impl.VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT;
+pub const VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT = c_impl.VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT;
+pub const VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT = c_impl.VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
+pub const VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT = c_impl.VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+pub const VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT = c_impl.VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
+pub const VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT = c_impl.VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+pub const VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT = c_impl.VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
 
 // Vulkan functions
 pub const vkCreateInstance = c_impl.vkCreateInstance;
@@ -263,3 +278,5 @@ pub const vkMapMemory = c_impl.vkMapMemory;
 pub const vkUnmapMemory = c_impl.vkUnmapMemory;
 pub const vkGetPhysicalDeviceMemoryProperties = c_impl.vkGetPhysicalDeviceMemoryProperties;
 pub const vkCmdBindVertexBuffers = c_impl.vkCmdBindVertexBuffers;
+pub const vkEnumerateInstanceLayerProperties = c_impl.vkEnumerateInstanceLayerProperties;
+pub const vkGetInstanceProcAddr = c_impl.vkGetInstanceProcAddr;
