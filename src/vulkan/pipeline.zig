@@ -1,0 +1,395 @@
+const std = @import("std");
+const c = @import("../c.zig");
+
+pub const Pipeline = struct {
+    render_pass: c.VkRenderPass,
+    pipeline_layout: c.VkPipelineLayout,
+    graphics_pipeline: c.VkPipeline,
+    framebuffers: []c.VkFramebuffer,
+    allocator: std.mem.Allocator,
+
+    pub fn init(
+        allocator: std.mem.Allocator,
+        device: c.VkDevice,
+        swapchain_extent: c.VkExtent2D,
+        swapchain_format: c.VkFormat,
+        swapchain_image_views: []c.VkImageView,
+    ) !Pipeline {
+        // Create render pass
+        const render_pass = try createRenderPass(device, swapchain_format);
+        errdefer c.vkDestroyRenderPass(device, render_pass, null);
+
+        // Load shaders
+        const vert_shader_code = try loadShaderFile(allocator, "src/shaders/vert.spv");
+        defer allocator.free(vert_shader_code);
+
+        const frag_shader_code = try loadShaderFile(allocator, "src/shaders/frag.spv");
+        defer allocator.free(frag_shader_code);
+
+        const vert_shader_module = try createShaderModule(device, vert_shader_code);
+        defer c.vkDestroyShaderModule(device, vert_shader_module, null);
+
+        const frag_shader_module = try createShaderModule(device, frag_shader_code);
+        defer c.vkDestroyShaderModule(device, frag_shader_module, null);
+
+        // Create pipeline
+        const pipeline_layout = try createPipelineLayout(device);
+        errdefer c.vkDestroyPipelineLayout(device, pipeline_layout, null);
+
+        const graphics_pipeline = try createGraphicsPipeline(
+            device,
+            render_pass,
+            pipeline_layout,
+            swapchain_extent,
+            vert_shader_module,
+            frag_shader_module,
+        );
+        errdefer c.vkDestroyPipeline(device, graphics_pipeline, null);
+
+        // Create framebuffers
+        const framebuffers = try createFramebuffers(
+            allocator,
+            device,
+            render_pass,
+            swapchain_extent,
+            swapchain_image_views,
+        );
+
+        std.log.info("Graphics pipeline created successfully", .{});
+
+        return Pipeline{
+            .render_pass = render_pass,
+            .pipeline_layout = pipeline_layout,
+            .graphics_pipeline = graphics_pipeline,
+            .framebuffers = framebuffers,
+            .allocator = allocator,
+        };
+    }
+
+    pub fn deinit(self: Pipeline, device: c.VkDevice) void {
+        for (self.framebuffers) |framebuffer| {
+            c.vkDestroyFramebuffer(device, framebuffer, null);
+        }
+        self.allocator.free(self.framebuffers);
+        c.vkDestroyPipeline(device, self.graphics_pipeline, null);
+        c.vkDestroyPipelineLayout(device, self.pipeline_layout, null);
+        c.vkDestroyRenderPass(device, self.render_pass, null);
+    }
+};
+
+fn loadShaderFile(allocator: std.mem.Allocator, path: []const u8) ![]align(4) const u8 {
+    const file = try std.fs.cwd().openFile(path, .{});
+    defer file.close();
+
+    const file_size = (try file.stat()).size;
+    
+    // Allocate aligned memory for SPIR-V (needs 4-byte alignment)
+    const buffer = try allocator.alignedAlloc(u8, @as(std.mem.Alignment, @enumFromInt(2)), file_size); // 2^2 = 4 bytes
+    errdefer allocator.free(buffer);
+
+    _ = try file.readAll(buffer);
+    
+    return buffer;
+}
+
+fn createShaderModule(device: c.VkDevice, code: []const u8) !c.VkShaderModule {
+    const create_info = c.VkShaderModuleCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = code.len,
+        .pCode = @ptrCast(@alignCast(code.ptr)),
+        .flags = 0,
+        .pNext = null,
+    };
+
+    var shader_module: c.VkShaderModule = undefined;
+    const result = c.vkCreateShaderModule(device, &create_info, null, &shader_module);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create shader module. Error code: {}", .{result});
+        return error.ShaderModuleCreationFailed;
+    }
+
+    return shader_module;
+}
+
+fn createRenderPass(device: c.VkDevice, swapchain_format: c.VkFormat) !c.VkRenderPass {
+    const color_attachment = c.VkAttachmentDescription{
+        .format = swapchain_format,
+        .samples = c.VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = c.VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = c.VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = c.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = c.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = c.VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = c.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        .flags = 0,
+    };
+
+    const color_attachment_ref = c.VkAttachmentReference{
+        .attachment = 0,
+        .layout = c.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    };
+
+    const subpass = c.VkSubpassDescription{
+        .pipelineBindPoint = c.VK_PIPELINE_BIND_POINT_GRAPHICS,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &color_attachment_ref,
+        .pInputAttachments = null,
+        .pResolveAttachments = null,
+        .pDepthStencilAttachment = null,
+        .inputAttachmentCount = 0,
+        .preserveAttachmentCount = 0,
+        .pPreserveAttachments = null,
+        .flags = 0,
+    };
+
+    const dependency = c.VkSubpassDependency{
+        .srcSubpass = c.VK_SUBPASS_EXTERNAL,
+        .dstSubpass = 0,
+        .srcStageMask = c.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .dstStageMask = c.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .srcAccessMask = 0,
+        .dstAccessMask = c.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .dependencyFlags = 0,
+    };
+
+    const render_pass_info = c.VkRenderPassCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+        .attachmentCount = 1,
+        .pAttachments = &color_attachment,
+        .subpassCount = 1,
+        .pSubpasses = &subpass,
+        .dependencyCount = 1,
+        .pDependencies = &dependency,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    var render_pass: c.VkRenderPass = undefined;
+    const result = c.vkCreateRenderPass(device, &render_pass_info, null, &render_pass);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create render pass. Error code: {}", .{result});
+        return error.RenderPassCreationFailed;
+    }
+
+    return render_pass;
+}
+
+fn createPipelineLayout(device: c.VkDevice) !c.VkPipelineLayout {
+    const pipeline_layout_info = c.VkPipelineLayoutCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 0,
+        .pSetLayouts = null,
+        .pushConstantRangeCount = 0,
+        .pPushConstantRanges = null,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    var pipeline_layout: c.VkPipelineLayout = undefined;
+    const result = c.vkCreatePipelineLayout(device, &pipeline_layout_info, null, &pipeline_layout);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create pipeline layout. Error code: {}", .{result});
+        return error.PipelineLayoutCreationFailed;
+    }
+
+    return pipeline_layout;
+}
+
+fn createGraphicsPipeline(
+    device: c.VkDevice,
+    render_pass: c.VkRenderPass,
+    pipeline_layout: c.VkPipelineLayout,
+    swapchain_extent: c.VkExtent2D,
+    vert_shader_module: c.VkShaderModule,
+    frag_shader_module: c.VkShaderModule,
+) !c.VkPipeline {
+    _ = swapchain_extent; // Will be set dynamically in renderer
+    const vert_shader_stage_info = c.VkPipelineShaderStageCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = c.VK_SHADER_STAGE_VERTEX_BIT,
+        .module = vert_shader_module,
+        .pName = "main",
+        .pSpecializationInfo = null,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const frag_shader_stage_info = c.VkPipelineShaderStageCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = c.VK_SHADER_STAGE_FRAGMENT_BIT,
+        .module = frag_shader_module,
+        .pName = "main",
+        .pSpecializationInfo = null,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const shader_stages = [_]c.VkPipelineShaderStageCreateInfo{
+        vert_shader_stage_info,
+        frag_shader_stage_info,
+    };
+
+    // Vertex input - we'll use hardcoded vertices in the shader for now
+    const vertex_input_info = c.VkPipelineVertexInputStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = 0,
+        .pVertexBindingDescriptions = null,
+        .vertexAttributeDescriptionCount = 0,
+        .pVertexAttributeDescriptions = null,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const input_assembly = c.VkPipelineInputAssemblyStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = c.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        .primitiveRestartEnable = c.VK_FALSE,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const viewport_state = c.VkPipelineViewportStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1,
+        .pViewports = null, // Will be set dynamically
+        .scissorCount = 1,
+        .pScissors = null, // Will be set dynamically
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Enable dynamic viewport and scissor
+    const dynamic_states = [_]c.VkDynamicState{
+        c.VK_DYNAMIC_STATE_VIEWPORT,
+        c.VK_DYNAMIC_STATE_SCISSOR,
+    };
+
+    const dynamic_state = c.VkPipelineDynamicStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = dynamic_states.len,
+        .pDynamicStates = &dynamic_states,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const rasterizer = c.VkPipelineRasterizationStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .depthClampEnable = c.VK_FALSE,
+        .rasterizerDiscardEnable = c.VK_FALSE,
+        .polygonMode = c.VK_POLYGON_MODE_FILL,
+        .lineWidth = 1.0,
+        .cullMode = c.VK_CULL_MODE_BACK_BIT,
+        .frontFace = c.VK_FRONT_FACE_CLOCKWISE,
+        .depthBiasEnable = c.VK_FALSE,
+        .depthBiasConstantFactor = 0.0,
+        .depthBiasClamp = 0.0,
+        .depthBiasSlopeFactor = 0.0,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const multisampling = c.VkPipelineMultisampleStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .sampleShadingEnable = c.VK_FALSE,
+        .rasterizationSamples = c.VK_SAMPLE_COUNT_1_BIT,
+        .minSampleShading = 1.0,
+        .pSampleMask = null,
+        .alphaToCoverageEnable = c.VK_FALSE,
+        .alphaToOneEnable = c.VK_FALSE,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const color_blend_attachment = c.VkPipelineColorBlendAttachmentState{
+        .colorWriteMask = c.VK_COLOR_COMPONENT_R_BIT | c.VK_COLOR_COMPONENT_G_BIT |
+            c.VK_COLOR_COMPONENT_B_BIT | c.VK_COLOR_COMPONENT_A_BIT,
+        .blendEnable = c.VK_FALSE,
+        .srcColorBlendFactor = c.VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = c.VK_BLEND_FACTOR_ZERO,
+        .colorBlendOp = c.VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = c.VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = c.VK_BLEND_FACTOR_ZERO,
+        .alphaBlendOp = c.VK_BLEND_OP_ADD,
+    };
+
+    const color_blending = c.VkPipelineColorBlendStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .logicOpEnable = c.VK_FALSE,
+        .logicOp = c.VK_LOGIC_OP_COPY,
+        .attachmentCount = 1,
+        .pAttachments = &color_blend_attachment,
+        .blendConstants = [_]f32{ 0.0, 0.0, 0.0, 0.0 },
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const pipeline_info = c.VkGraphicsPipelineCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = 2,
+        .pStages = &shader_stages,
+        .pVertexInputState = &vertex_input_info,
+        .pInputAssemblyState = &input_assembly,
+        .pViewportState = &viewport_state,
+        .pRasterizationState = &rasterizer,
+        .pMultisampleState = &multisampling,
+        .pDepthStencilState = null,
+        .pColorBlendState = &color_blending,
+        .pDynamicState = &dynamic_state,
+        .layout = pipeline_layout,
+        .renderPass = render_pass,
+        .subpass = 0,
+        .basePipelineHandle = null,
+        .basePipelineIndex = -1,
+        .flags = 0,
+        .pNext = null,
+        .pTessellationState = null,
+    };
+
+    var graphics_pipeline: c.VkPipeline = undefined;
+    const result = c.vkCreateGraphicsPipelines(device, null, 1, &pipeline_info, null, &graphics_pipeline);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create graphics pipeline. Error code: {}", .{result});
+        return error.GraphicsPipelineCreationFailed;
+    }
+
+    return graphics_pipeline;
+}
+
+fn createFramebuffers(
+    allocator: std.mem.Allocator,
+    device: c.VkDevice,
+    render_pass: c.VkRenderPass,
+    swapchain_extent: c.VkExtent2D,
+    image_views: []c.VkImageView,
+) ![]c.VkFramebuffer {
+    const framebuffers = try allocator.alloc(c.VkFramebuffer, image_views.len);
+
+    for (image_views, 0..) |image_view, i| {
+        const attachments = [_]c.VkImageView{image_view};
+
+        const framebuffer_info = c.VkFramebufferCreateInfo{
+            .sType = c.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = render_pass,
+            .attachmentCount = 1,
+            .pAttachments = &attachments,
+            .width = swapchain_extent.width,
+            .height = swapchain_extent.height,
+            .layers = 1,
+            .flags = 0,
+            .pNext = null,
+        };
+
+        const result = c.vkCreateFramebuffer(device, &framebuffer_info, null, &framebuffers[i]);
+        if (result != c.VK_SUCCESS) {
+            // Clean up previously created framebuffers
+            for (framebuffers[0..i]) |fb| {
+                c.vkDestroyFramebuffer(device, fb, null);
+            }
+            allocator.free(framebuffers);
+            return error.FramebufferCreationFailed;
+        }
+    }
+
+    return framebuffers;
+}
+

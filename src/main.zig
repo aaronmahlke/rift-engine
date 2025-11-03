@@ -1,9 +1,10 @@
 const std = @import("std");
+const c = @import("c.zig");
 
-const c = @cImport({
-    @cDefine("GLFW_INCLUDE_VULKAN", {});
-    @cInclude("GLFW/glfw3.h");
-});
+const Device = @import("vulkan/device.zig").Device;
+const Swapchain = @import("vulkan/swapchain.zig").Swapchain;
+const Pipeline = @import("vulkan/pipeline.zig").Pipeline;
+const Renderer = @import("vulkan/renderer.zig").Renderer;
 
 fn errorCallback(error_code: c_int, description: [*c]const u8) callconv(.c) void {
     std.log.err("GLFW Error {}: {s}", .{ error_code, description });
@@ -27,10 +28,101 @@ pub fn main() !void {
         return;
     }
 
-    // Create Vulkan instance to verify it works
-    var instance: c.VkInstance = null;
-    defer if (instance != null) c.vkDestroyInstance(instance, null);
+    // Create window
+    c.glfwWindowHint(c.GLFW_CLIENT_API, c.GLFW_NO_API);
+    c.glfwWindowHint(c.GLFW_RESIZABLE, c.GLFW_FALSE);
 
+    const window = c.glfwCreateWindow(800, 600, "Rift Engine - Triangle", null, null);
+    if (window == null) {
+        std.log.err("Failed to create GLFW window", .{});
+        return;
+    }
+    defer c.glfwDestroyWindow(window);
+
+    // Create Vulkan instance
+    const instance = try createVulkanInstance(allocator);
+    defer c.vkDestroyInstance(instance, null);
+
+    // Create surface
+    var surface: c.VkSurfaceKHR = undefined;
+    const surface_result = c.glfwCreateWindowSurface(instance, window, null, &surface);
+    if (surface_result != c.VK_SUCCESS) {
+        std.log.err("Failed to create window surface", .{});
+        return;
+    }
+    defer c.vkDestroySurfaceKHR(instance, surface, null);
+
+    // Initialize device
+    const device = try Device.init(allocator, instance, surface);
+    defer device.deinit();
+
+    // Create swapchain
+    const swapchain = try Swapchain.init(
+        allocator,
+        device.physical_device,
+        device.logical_device,
+        surface,
+        window.?,
+        device.queue_indices.graphics_family.?,
+        device.queue_indices.present_family.?,
+    );
+    defer swapchain.deinit(device.logical_device);
+
+    // Create graphics pipeline
+    const pipeline = try Pipeline.init(
+        allocator,
+        device.logical_device,
+        swapchain.extent,
+        swapchain.format,
+        swapchain.image_views,
+    );
+    defer pipeline.deinit(device.logical_device);
+
+    // Initialize renderer
+    var renderer = try Renderer.init(
+        allocator,
+        device.logical_device,
+        device.queue_indices.graphics_family.?,
+        @intCast(swapchain.images.len),
+    );
+    defer renderer.deinit(device.logical_device);
+
+    std.log.info("Rift Engine initialized! Press ESC to exit.", .{});
+
+    // Main render loop
+    while (c.glfwWindowShouldClose(window) == c.GLFW_FALSE) {
+        c.glfwPollEvents();
+
+        if (c.glfwGetKey(window, c.GLFW_KEY_ESCAPE) == c.GLFW_PRESS) {
+            c.glfwSetWindowShouldClose(window, c.GLFW_TRUE);
+            break;
+        }
+
+        // Draw frame
+        renderer.drawFrame(
+            device.logical_device,
+            swapchain.swapchain,
+            device.graphics_queue,
+            device.present_queue,
+            pipeline.render_pass,
+            pipeline.framebuffers,
+            swapchain.extent,
+            pipeline.graphics_pipeline,
+        ) catch |err| {
+            if (err == error.SwapchainOutOfDate) {
+                // For now, just log it. In a real app, we'd recreate the swapchain
+                std.log.warn("Swapchain out of date (window resize?)", .{});
+                break;
+            }
+            return err;
+        };
+    }
+
+    // Wait for device to finish before cleanup
+    _ = c.vkDeviceWaitIdle(device.logical_device);
+}
+
+fn createVulkanInstance(allocator: std.mem.Allocator) !c.VkInstance {
     const app_info = c.VkApplicationInfo{
         .sType = c.VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = "Rift Engine",
@@ -64,55 +156,13 @@ pub fn main() !void {
         .pNext = null,
     };
 
-    if (c.vkCreateInstance(&create_info, null, &instance) != c.VK_SUCCESS) {
-        std.log.err("Failed to create Vulkan instance", .{});
-        return;
+    var instance: c.VkInstance = undefined;
+    const result = c.vkCreateInstance(&create_info, null, &instance);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create Vulkan instance. Error code: {}", .{result});
+        return error.InstanceCreationFailed;
     }
 
-    std.log.info("Vulkan instance created successfully!", .{});
-
-    // Enumerate physical devices
-    var device_count: u32 = 0;
-    _ = c.vkEnumeratePhysicalDevices(instance, &device_count, null);
-
-    if (device_count == 0) {
-        std.log.err("No Vulkan devices found", .{});
-        return;
-    }
-
-    const devices = try allocator.alloc(c.VkPhysicalDevice, device_count);
-    defer allocator.free(devices);
-    _ = c.vkEnumeratePhysicalDevices(instance, &device_count, devices.ptr);
-
-    std.log.info("Found {} Vulkan device(s)", .{device_count});
-
-    for (devices, 0..) |device, i| {
-        var properties: c.VkPhysicalDeviceProperties = undefined;
-        c.vkGetPhysicalDeviceProperties(device, &properties);
-
-        const device_name = std.mem.sliceTo(&properties.deviceName, 0);
-        std.log.info("Device {}: {s}", .{ i, device_name });
-    }
-
-    // Create window
-    c.glfwWindowHint(c.GLFW_CLIENT_API, c.GLFW_NO_API);
-    c.glfwWindowHint(c.GLFW_RESIZABLE, c.GLFW_FALSE);
-
-    const window = c.glfwCreateWindow(800, 600, "Rift Engine - Vulkan Ready", null, null);
-    if (window == null) {
-        std.log.err("Failed to create GLFW window", .{});
-        return;
-    }
-    defer c.glfwDestroyWindow(window);
-
-    std.log.info("Window created! Vulkan is ready. Press ESC to exit.", .{});
-
-    // Main loop
-    while (c.glfwWindowShouldClose(window) == c.GLFW_FALSE) {
-        c.glfwPollEvents();
-
-        if (c.glfwGetKey(window, c.GLFW_KEY_ESCAPE) == c.GLFW_PRESS) {
-            c.glfwSetWindowShouldClose(window, c.GLFW_TRUE);
-        }
-    }
+    std.log.info("Vulkan instance created successfully", .{});
+    return instance;
 }
