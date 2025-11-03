@@ -319,13 +319,37 @@ fn chooseSurfaceFormat(available_formats: []c.VkSurfaceFormatKHR) c.VkSurfaceFor
 }
 
 fn choosePresentMode(available_modes: []c.VkPresentModeKHR) c.VkPresentModeKHR {
-    // Prefer mailbox (triple buffering) if available
+    // Log available present modes
+    std.log.info("Available present modes:", .{});
     for (available_modes) |mode| {
-        if (mode == c.VK_PRESENT_MODE_MAILBOX_KHR) {
+        const mode_name = switch (mode) {
+            c.VK_PRESENT_MODE_IMMEDIATE_KHR => "IMMEDIATE (no VSync, tearing possible)",
+            c.VK_PRESENT_MODE_MAILBOX_KHR => "MAILBOX (triple buffer, no VSync)",
+            c.VK_PRESENT_MODE_FIFO_KHR => "FIFO (VSync enabled)",
+            c.VK_PRESENT_MODE_FIFO_RELAXED_KHR => "FIFO_RELAXED (adaptive VSync)",
+            else => "UNKNOWN",
+        };
+        std.log.info("  - {s}", .{mode_name});
+    }
+
+    // Try IMMEDIATE first (unlimited FPS, may tear)
+    for (available_modes) |mode| {
+        if (mode == c.VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            std.log.info("Selected: IMMEDIATE (unlimited FPS)", .{});
             return mode;
         }
     }
+
+    // Try MAILBOX next (triple buffering, no tearing)
+    for (available_modes) |mode| {
+        if (mode == c.VK_PRESENT_MODE_MAILBOX_KHR) {
+            std.log.info("Selected: MAILBOX (triple buffer)", .{});
+            return mode;
+        }
+    }
+
     // FIFO is always available (guaranteed by spec)
+    std.log.info("Selected: FIFO (VSync enabled)", .{});
     return c.VK_PRESENT_MODE_FIFO_KHR;
 }
 

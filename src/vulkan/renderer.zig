@@ -217,13 +217,14 @@ pub const Renderer = struct {
         const rot_y = math.Mat4.rotateY(time * 0.7);
         const model = math.Mat4.multiply(rot_y, rot_x);
         
-        // Camera positioned back from the cube
-        const view = math.Mat4.translate(0.0, 0.0, -3.0);
+        // Camera positioned far back to see entire 22x22x21 grid
+        // Grid spans ~63x63x60 units
+        const view = math.Mat4.translate(0.0, 0.0, -90.0);
         
-        // Perspective projection (45° FOV)
+        // Perspective projection with wider clip range for large grid
         const aspect = @as(f32, @floatFromInt(extent.width)) / @as(f32, @floatFromInt(extent.height));
         const fov = std.math.pi / 4.0; // 45 degrees
-        const proj = math.Mat4.perspective(fov, aspect, 0.1, 10.0);
+        const proj = math.Mat4.perspective(fov, aspect, 1.0, 200.0);
         
         var ubo = math.UniformBufferObject{
             .model = model,
@@ -333,9 +334,9 @@ pub const Renderer = struct {
         // Draw with or without index buffer
         if (index_buffer) |ib| {
             c.vkCmdBindIndexBuffer(command_buffer, ib, 0, c.VK_INDEX_TYPE_UINT16);
-            c.vkCmdDrawIndexed(command_buffer, index_count, 1, 0, 0, 0);
+            c.vkCmdDrawIndexed(command_buffer, index_count, 10164, 0, 0, 0); // 10164 instances! (22x22x21)
         } else {
-            c.vkCmdDraw(command_buffer, vertex_count, 1, 0, 0);
+            c.vkCmdDraw(command_buffer, vertex_count, 10164, 0, 0); // 10164 instances!
         }
 
         c.vkCmdEndRenderPass(command_buffer);

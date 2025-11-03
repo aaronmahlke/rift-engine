@@ -162,6 +162,11 @@ pub fn main() !void {
 
     std.log.info("Rift Engine initialized! Press ESC to exit.", .{});
 
+    // FPS tracking
+    var frame_count: u32 = 0;
+    var last_fps_time = std.time.milliTimestamp();
+    var current_fps: f32 = 0.0;
+
     // Main render loop
     while (c.glfwWindowShouldClose(window) == c.GLFW_FALSE) {
         c.glfwPollEvents();
@@ -175,6 +180,21 @@ pub fn main() !void {
         const current_time = std.time.milliTimestamp();
         const time = @as(f32, @floatFromInt(current_time - start_time)) / 1000.0;
         try renderer.updateUniformBuffer(device.logical_device, time, swapchain.extent);
+
+        // FPS counter
+        frame_count += 1;
+        if (current_time - last_fps_time >= 1000) {
+            current_fps = @as(f32, @floatFromInt(frame_count)) * 1000.0 / @as(f32, @floatFromInt(current_time - last_fps_time));
+            std.log.info("FPS: {d:.1}", .{current_fps});
+
+            // Update window title with FPS
+            var title_buf: [64]u8 = undefined;
+            const title = std.fmt.bufPrint(&title_buf, "Rift Engine - 3D Cube | {d:.1} FPS\x00", .{current_fps}) catch "Rift Engine\x00";
+            c.glfwSetWindowTitle(window, title.ptr);
+
+            frame_count = 0;
+            last_fps_time = current_time;
+        }
 
         // Draw frame
         renderer.drawFrame(
