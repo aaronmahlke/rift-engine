@@ -209,12 +209,26 @@ pub const Renderer = struct {
         c.vkDestroyCommandPool(device, self.command_pool, null);
     }
 
-    pub fn updateUniformBuffer(self: Renderer, device: c.VkDevice, time: f32) !void {
+    pub fn updateUniformBuffer(self: Renderer, device: c.VkDevice, time: f32, extent: c.VkExtent2D) !void {
         const math = @import("../math.zig");
+        
+        // 3D rotation on multiple axes for nice cube spin
+        const rot_x = math.Mat4.rotateX(time * 0.5);
+        const rot_y = math.Mat4.rotateY(time * 0.7);
+        const model = math.Mat4.multiply(rot_y, rot_x);
+        
+        // Camera positioned back from the cube
+        const view = math.Mat4.translate(0.0, 0.0, -3.0);
+        
+        // Perspective projection (45° FOV)
+        const aspect = @as(f32, @floatFromInt(extent.width)) / @as(f32, @floatFromInt(extent.height));
+        const fov = std.math.pi / 4.0; // 45 degrees
+        const proj = math.Mat4.perspective(fov, aspect, 0.1, 10.0);
+        
         var ubo = math.UniformBufferObject{
-            .model = math.Mat4.rotateZ(time),
-            .view = math.Mat4.identity(),
-            .proj = math.Mat4.ortho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0),
+            .model = model,
+            .view = view,
+            .proj = proj,
         };
         const data = std.mem.asBytes(&ubo);
         try self.uniform_buffers[self.current_frame].upload(device, data);
@@ -250,9 +264,19 @@ pub const Renderer = struct {
             return error.CommandBufferBeginFailed;
         }
 
-        const clear_color = c.VkClearValue{
-            .color = c.VkClearColorValue{
-                .float32 = [_]f32{ 0.0, 0.0, 0.0, 1.0 }, // Black background
+        const clear_values = [_]c.VkClearValue{
+            // Color attachment clear
+            c.VkClearValue{
+                .color = c.VkClearColorValue{
+                    .float32 = [_]f32{ 0.0, 0.0, 0.0, 1.0 }, // Black background
+                },
+            },
+            // Depth attachment clear
+            c.VkClearValue{
+                .depthStencil = .{
+                    .depth = 1.0,
+                    .stencil = 0,
+                },
             },
         };
 
@@ -264,8 +288,8 @@ pub const Renderer = struct {
                 .offset = c.VkOffset2D{ .x = 0, .y = 0 },
                 .extent = extent,
             },
-            .clearValueCount = 1,
-            .pClearValues = &clear_color,
+            .clearValueCount = 2,
+            .pClearValues = &clear_values,
             .pNext = null,
         };
 

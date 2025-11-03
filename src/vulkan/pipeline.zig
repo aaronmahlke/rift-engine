@@ -2,7 +2,7 @@ const std = @import("std");
 const c = @import("../c.zig");
 
 pub const Vertex = extern struct {
-    position: [2]f32,
+    position: [3]f32,
     color: [3]f32,
 };
 
@@ -12,17 +12,30 @@ pub const Pipeline = struct {
     pipeline_layout: c.VkPipelineLayout,
     graphics_pipeline: c.VkPipeline,
     framebuffers: []c.VkFramebuffer,
+    depth_image: c.VkImage,
+    depth_image_memory: c.VkDeviceMemory,
+    depth_image_view: c.VkImageView,
     allocator: std.mem.Allocator,
 
     pub fn init(
         allocator: std.mem.Allocator,
         device: c.VkDevice,
+        physical_device: c.VkPhysicalDevice,
         swapchain_extent: c.VkExtent2D,
         swapchain_format: c.VkFormat,
         swapchain_image_views: []c.VkImageView,
     ) !Pipeline {
-        // Create render pass
-        const render_pass = try createRenderPass(device, swapchain_format);
+        // Create depth resources
+        const depth_format = c.VK_FORMAT_D32_SFLOAT;
+        const depth_image_result = try createDepthImage(device, physical_device, swapchain_extent, depth_format);
+        errdefer {
+            c.vkDestroyImageView(device, depth_image_result.image_view, null);
+            c.vkDestroyImage(device, depth_image_result.image, null);
+            c.vkFreeMemory(device, depth_image_result.memory, null);
+        }
+
+        // Create render pass (with depth attachment)
+        const render_pass = try createRenderPass(device, swapchain_format, depth_format);
         errdefer c.vkDestroyRenderPass(device, render_pass, null);
 
         // Load shaders (compiled by build system to zig-out/shaders/)
@@ -56,21 +69,25 @@ pub const Pipeline = struct {
         );
         errdefer c.vkDestroyPipeline(device, graphics_pipeline, null);
 
-        // Create framebuffers
+        // Create framebuffers (with depth attachment)
         const framebuffers = try createFramebuffers(
             allocator,
             device,
             render_pass,
             swapchain_extent,
             swapchain_image_views,
+            depth_image_result.image_view,
         );
 
-        std.log.info("Graphics pipeline created successfully", .{});
+        std.log.info("Graphics pipeline created successfully with depth buffer", .{});
 
         return Pipeline{
             .render_pass = render_pass,
             .descriptor_set_layout = descriptor_set_layout,
             .pipeline_layout = pipeline_layout,
+            .depth_image = depth_image_result.image,
+            .depth_image_memory = depth_image_result.memory,
+            .depth_image_view = depth_image_result.image_view,
             .graphics_pipeline = graphics_pipeline,
             .framebuffers = framebuffers,
             .allocator = allocator,
@@ -82,6 +99,9 @@ pub const Pipeline = struct {
             c.vkDestroyFramebuffer(device, framebuffer, null);
         }
         self.allocator.free(self.framebuffers);
+        c.vkDestroyImageView(device, self.depth_image_view, null);
+        c.vkDestroyImage(device, self.depth_image, null);
+        c.vkFreeMemory(device, self.depth_image_memory, null);
         c.vkDestroyPipeline(device, self.graphics_pipeline, null);
         c.vkDestroyPipelineLayout(device, self.pipeline_layout, null);
         c.vkDestroyDescriptorSetLayout(device, self.descriptor_set_layout, null);
@@ -101,13 +121,14 @@ pub const Pipeline = struct {
         }
         self.allocator.free(self.framebuffers);
 
-        // Create new framebuffers
+        // Create new framebuffers (with depth attachment)
         self.framebuffers = try createFramebuffers(
             self.allocator,
             device,
             self.render_pass,
             swapchain_extent,
             swapchain_image_views,
+            self.depth_image_view,
         );
     }
 };
@@ -146,7 +167,7 @@ fn createShaderModule(device: c.VkDevice, code: []const u8) !c.VkShaderModule {
     return shader_module;
 }
 
-fn createRenderPass(device: c.VkDevice, swapchain_format: c.VkFormat) !c.VkRenderPass {
+fn createRenderPass(device: c.VkDevice, swapchain_format: c.VkFormat, depth_format: c.VkFormat) !c.VkRenderPass {
     const color_attachment = c.VkAttachmentDescription{
         .format = swapchain_format,
         .samples = c.VK_SAMPLE_COUNT_1_BIT,
@@ -159,9 +180,28 @@ fn createRenderPass(device: c.VkDevice, swapchain_format: c.VkFormat) !c.VkRende
         .flags = 0,
     };
 
+    const depth_attachment = c.VkAttachmentDescription{
+        .format = depth_format,
+        .samples = c.VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = c.VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = c.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .stencilLoadOp = c.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = c.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = c.VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = c.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .flags = 0,
+    };
+
+    const attachments = [_]c.VkAttachmentDescription{ color_attachment, depth_attachment };
+
     const color_attachment_ref = c.VkAttachmentReference{
         .attachment = 0,
         .layout = c.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    };
+
+    const depth_attachment_ref = c.VkAttachmentReference{
+        .attachment = 1,
+        .layout = c.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
     };
 
     const subpass = c.VkSubpassDescription{
@@ -170,7 +210,7 @@ fn createRenderPass(device: c.VkDevice, swapchain_format: c.VkFormat) !c.VkRende
         .pColorAttachments = &color_attachment_ref,
         .pInputAttachments = null,
         .pResolveAttachments = null,
-        .pDepthStencilAttachment = null,
+        .pDepthStencilAttachment = &depth_attachment_ref,
         .inputAttachmentCount = 0,
         .preserveAttachmentCount = 0,
         .pPreserveAttachments = null,
@@ -189,8 +229,8 @@ fn createRenderPass(device: c.VkDevice, swapchain_format: c.VkFormat) !c.VkRende
 
     const render_pass_info = c.VkRenderPassCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-        .attachmentCount = 1,
-        .pAttachments = &color_attachment,
+        .attachmentCount = 2,
+        .pAttachments = &attachments,
         .subpassCount = 1,
         .pSubpasses = &subpass,
         .dependencyCount = 1,
@@ -299,11 +339,11 @@ fn createGraphicsPipeline(
     };
 
     const attribute_descriptions = [_]c.VkVertexInputAttributeDescription{
-        // Position attribute
+        // Position attribute (3D)
         c.VkVertexInputAttributeDescription{
             .binding = 0,
             .location = 0,
-            .format = c.VK_FORMAT_R32G32_SFLOAT,
+            .format = c.VK_FORMAT_R32G32B32_SFLOAT,
             .offset = @offsetOf(Vertex, "position"),
         },
         // Color attribute
@@ -385,6 +425,22 @@ fn createGraphicsPipeline(
         .pNext = null,
     };
 
+    // Enable depth testing
+    const depth_stencil = c.VkPipelineDepthStencilStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = c.VK_TRUE,
+        .depthWriteEnable = c.VK_TRUE,
+        .depthCompareOp = c.VK_COMPARE_OP_LESS,
+        .depthBoundsTestEnable = c.VK_FALSE,
+        .minDepthBounds = 0.0,
+        .maxDepthBounds = 1.0,
+        .stencilTestEnable = c.VK_FALSE,
+        .front = std.mem.zeroes(c.VkStencilOpState),
+        .back = std.mem.zeroes(c.VkStencilOpState),
+        .flags = 0,
+        .pNext = null,
+    };
+
     const color_blend_attachment = c.VkPipelineColorBlendAttachmentState{
         .colorWriteMask = c.VK_COLOR_COMPONENT_R_BIT | c.VK_COLOR_COMPONENT_G_BIT |
             c.VK_COLOR_COMPONENT_B_BIT | c.VK_COLOR_COMPONENT_A_BIT,
@@ -417,7 +473,7 @@ fn createGraphicsPipeline(
         .pViewportState = &viewport_state,
         .pRasterizationState = &rasterizer,
         .pMultisampleState = &multisampling,
-        .pDepthStencilState = null,
+        .pDepthStencilState = &depth_stencil,
         .pColorBlendState = &color_blending,
         .pDynamicState = &dynamic_state,
         .layout = pipeline_layout,
@@ -446,16 +502,17 @@ fn createFramebuffers(
     render_pass: c.VkRenderPass,
     swapchain_extent: c.VkExtent2D,
     image_views: []c.VkImageView,
+    depth_image_view: c.VkImageView,
 ) ![]c.VkFramebuffer {
     const framebuffers = try allocator.alloc(c.VkFramebuffer, image_views.len);
 
     for (image_views, 0..) |image_view, i| {
-        const attachments = [_]c.VkImageView{image_view};
+        const attachments = [_]c.VkImageView{ image_view, depth_image_view };
 
         const framebuffer_info = c.VkFramebufferCreateInfo{
             .sType = c.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
             .renderPass = render_pass,
-            .attachmentCount = 1,
+            .attachmentCount = 2,
             .pAttachments = &attachments,
             .width = swapchain_extent.width,
             .height = swapchain_extent.height,
@@ -476,4 +533,137 @@ fn createFramebuffers(
     }
 
     return framebuffers;
+}
+
+const DepthImageResult = struct {
+    image: c.VkImage,
+    memory: c.VkDeviceMemory,
+    image_view: c.VkImageView,
+};
+
+fn createDepthImage(
+    device: c.VkDevice,
+    physical_device: c.VkPhysicalDevice,
+    extent: c.VkExtent2D,
+    format: c.VkFormat,
+) !DepthImageResult {
+    // Create depth image
+    const image_info = c.VkImageCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = c.VK_IMAGE_TYPE_2D,
+        .extent = .{
+            .width = extent.width,
+            .height = extent.height,
+            .depth = 1,
+        },
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .format = format,
+        .tiling = c.VK_IMAGE_TILING_OPTIMAL,
+        .initialLayout = c.VK_IMAGE_LAYOUT_UNDEFINED,
+        .usage = c.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        .samples = c.VK_SAMPLE_COUNT_1_BIT,
+        .sharingMode = c.VK_SHARING_MODE_EXCLUSIVE,
+        .flags = 0,
+        .pNext = null,
+        .queueFamilyIndexCount = 0,
+        .pQueueFamilyIndices = null,
+    };
+
+    var image: c.VkImage = undefined;
+    var result = c.vkCreateImage(device, &image_info, null, &image);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create depth image. Error: {}", .{result});
+        return error.DepthImageCreationFailed;
+    }
+    errdefer c.vkDestroyImage(device, image, null);
+
+    // Allocate memory for depth image
+    var mem_requirements: c.VkMemoryRequirements = undefined;
+    c.vkGetImageMemoryRequirements(device, image, &mem_requirements);
+
+    const alloc_info = c.VkMemoryAllocateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = mem_requirements.size,
+        .memoryTypeIndex = try findMemoryType(
+            physical_device,
+            mem_requirements.memoryTypeBits,
+            c.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        ),
+        .pNext = null,
+    };
+
+    var image_memory: c.VkDeviceMemory = undefined;
+    result = c.vkAllocateMemory(device, &alloc_info, null, &image_memory);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to allocate depth image memory. Error: {}", .{result});
+        return error.DepthImageMemoryAllocationFailed;
+    }
+    errdefer c.vkFreeMemory(device, image_memory, null);
+
+    result = c.vkBindImageMemory(device, image, image_memory, 0);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to bind depth image memory. Error: {}", .{result});
+        return error.DepthImageMemoryBindFailed;
+    }
+
+    // Create image view
+    const view_info = c.VkImageViewCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = image,
+        .viewType = c.VK_IMAGE_VIEW_TYPE_2D,
+        .format = format,
+        .subresourceRange = .{
+            .aspectMask = c.VK_IMAGE_ASPECT_DEPTH_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+        .components = .{
+            .r = c.VK_COMPONENT_SWIZZLE_IDENTITY,
+            .g = c.VK_COMPONENT_SWIZZLE_IDENTITY,
+            .b = c.VK_COMPONENT_SWIZZLE_IDENTITY,
+            .a = c.VK_COMPONENT_SWIZZLE_IDENTITY,
+        },
+        .flags = 0,
+        .pNext = null,
+    };
+
+    var image_view: c.VkImageView = undefined;
+    result = c.vkCreateImageView(device, &view_info, null, &image_view);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create depth image view. Error: {}", .{result});
+        return error.DepthImageViewCreationFailed;
+    }
+
+    std.log.info("Depth buffer created successfully", .{});
+
+    return DepthImageResult{
+        .image = image,
+        .memory = image_memory,
+        .image_view = image_view,
+    };
+}
+
+fn findMemoryType(
+    physical_device: c.VkPhysicalDevice,
+    type_filter: u32,
+    properties: c.VkMemoryPropertyFlags,
+) !u32 {
+    var mem_properties: c.VkPhysicalDeviceMemoryProperties = undefined;
+    c.vkGetPhysicalDeviceMemoryProperties(physical_device, &mem_properties);
+
+    var i: u32 = 0;
+    while (i < mem_properties.memoryTypeCount) : (i += 1) {
+        const type_bit = @as(u32, 1) << @intCast(i);
+        const has_type = (type_filter & type_bit) != 0;
+        const has_properties = (mem_properties.memoryTypes[i].propertyFlags & properties) == properties;
+
+        if (has_type and has_properties) {
+            return i;
+        }
+    }
+
+    return error.NoSuitableMemoryType;
 }

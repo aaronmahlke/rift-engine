@@ -88,10 +88,11 @@ pub fn main() !void {
     );
     defer swapchain.deinit(device.logical_device);
 
-    // Create graphics pipeline
+    // Create graphics pipeline (with depth buffer)
     var pipeline = try Pipeline.init(
         allocator,
         device.logical_device,
+        device.physical_device,
         swapchain.extent,
         swapchain.format,
         swapchain.image_views,
@@ -111,16 +112,29 @@ pub fn main() !void {
 
     const start_time = std.time.milliTimestamp();
 
-    // Define quad vertices (position + color) - demonstrates vertex reuse with indices
+    // Define cube vertices (8 corners with 3D positions and colors)
     const vertices = [_]Vertex{
-        Vertex{ .position = .{ -0.5, -0.5 }, .color = .{ 1.0, 0.0, 0.0 } }, // Top-left - Red
-        Vertex{ .position = .{ 0.5, -0.5 }, .color = .{ 0.0, 1.0, 0.0 } }, // Top-right - Green
-        Vertex{ .position = .{ 0.5, 0.5 }, .color = .{ 0.0, 0.0, 1.0 } }, // Bottom-right - Blue
-        Vertex{ .position = .{ -0.5, 0.5 }, .color = .{ 1.0, 1.0, 0.0 } }, // Bottom-left - Yellow
+        // Front face (red-ish)
+        Vertex{ .position = .{ -0.5, -0.5, 0.5 }, .color = .{ 1.0, 0.0, 0.0 } },
+        Vertex{ .position = .{ 0.5, -0.5, 0.5 }, .color = .{ 1.0, 0.5, 0.0 } },
+        Vertex{ .position = .{ 0.5, 0.5, 0.5 }, .color = .{ 1.0, 1.0, 0.0 } },
+        Vertex{ .position = .{ -0.5, 0.5, 0.5 }, .color = .{ 1.0, 0.0, 0.5 } },
+        // Back face (blue-ish)
+        Vertex{ .position = .{ -0.5, -0.5, -0.5 }, .color = .{ 0.0, 0.0, 1.0 } },
+        Vertex{ .position = .{ 0.5, -0.5, -0.5 }, .color = .{ 0.0, 0.5, 1.0 } },
+        Vertex{ .position = .{ 0.5, 0.5, -0.5 }, .color = .{ 0.5, 1.0, 1.0 } },
+        Vertex{ .position = .{ -0.5, 0.5, -0.5 }, .color = .{ 0.5, 0.0, 1.0 } },
     };
 
-    // Define indices for 2 triangles that make a quad (reusing vertices)
-    const indices = [_]u16{ 0, 1, 2, 2, 3, 0 };
+    // Define indices for cube (36 indices = 12 triangles = 6 faces)
+    const indices = [_]u16{
+        0, 1, 2, 2, 3, 0, // Front
+        1, 5, 6, 6, 2, 1, // Right
+        5, 4, 7, 7, 6, 5, // Back
+        4, 0, 3, 3, 7, 4, // Left
+        3, 2, 6, 6, 7, 3, // Top
+        4, 5, 1, 1, 0, 4, // Bottom
+    };
 
     // Create vertex buffer using staging buffer for efficient GPU memory transfer
     const vertex_data = std.mem.sliceAsBytes(&vertices);
@@ -157,10 +171,10 @@ pub fn main() !void {
             break;
         }
 
-        // Update uniforms
+        // Update uniforms (with 3D perspective)
         const current_time = std.time.milliTimestamp();
         const time = @as(f32, @floatFromInt(current_time - start_time)) / 1000.0;
-        try renderer.updateUniformBuffer(device.logical_device, time);
+        try renderer.updateUniformBuffer(device.logical_device, time, swapchain.extent);
 
         // Draw frame
         renderer.drawFrame(
