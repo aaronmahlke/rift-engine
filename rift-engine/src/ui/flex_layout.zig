@@ -24,7 +24,7 @@ pub const FlexLayout = struct {
         // Track whether we used parent constraint (so we don't shrink back down later)
         var used_parent_width = false;
         var used_parent_height = false;
-        
+
         const content_width: f32 = switch (elem.style.width) {
             .auto => blk: {
                 // If this looks like a flex-allocated constraint (not viewport), use it
@@ -90,20 +90,21 @@ pub const FlexLayout = struct {
         if (elem.children.items.len > 0) {
             self.layoutFlexChildren(elem);
 
-            // If parent has auto height/width AND didn't use parent constraint, 
+            // If parent has auto height/width AND didn't use parent constraint,
             // update it based on children's actual layout
-            if ((elem.style.width == .auto and !used_parent_width) or 
-                (elem.style.height == .auto and !used_parent_height)) {
+            if ((elem.style.width == .auto and !used_parent_width) or
+                (elem.style.height == .auto and !used_parent_height))
+            {
                 var max_x: f32 = 0;
                 var max_y: f32 = 0;
-                
+
                 for (elem.children.items) |child| {
                     const child_right = child.layout.margin_x + child.layout.margin_width;
                     const child_bottom = child.layout.margin_y + child.layout.margin_height;
                     max_x = @max(max_x, child_right);
                     max_y = @max(max_y, child_bottom);
                 }
-                
+
                 // Update content size based on children (add back the starting position)
                 // Only if we didn't use parent constraint
                 if (elem.style.width == .auto and !used_parent_width) {
@@ -209,7 +210,7 @@ pub const FlexLayout = struct {
         for (parent.children.items) |child| {
             // Calculate child's base CONTENT size
             const content_size = self.getFlexBasis(child, available_main, is_row);
-            
+
             // Add padding, border, and margin to get full size
             const padding = if (is_row)
                 child.style.padding_left + child.style.padding_right
@@ -220,7 +221,7 @@ pub const FlexLayout = struct {
                 child.style.margin_left + child.style.margin_right
             else
                 child.style.margin_top + child.style.margin_bottom;
-            
+
             const full_size = content_size + padding + border + margin;
             total_base_size += full_size;
             total_grow += child.style.flex_grow;
@@ -241,7 +242,7 @@ pub const FlexLayout = struct {
         for (parent.children.items, 0..) |child, idx| {
             // Get base content size
             const content_size = self.getFlexBasis(child, available_main, is_row);
-            
+
             // Calculate padding+border+margin for this child
             const padding = if (is_row)
                 child.style.padding_left + child.style.padding_right
@@ -252,7 +253,7 @@ pub const FlexLayout = struct {
                 child.style.margin_left + child.style.margin_right
             else
                 child.style.margin_top + child.style.margin_bottom;
-            
+
             var full_size = content_size + padding + border + margin;
 
             // Grow/shrink applies to the full size
@@ -284,7 +285,7 @@ pub const FlexLayout = struct {
         var used_space: f32 = 0;
         for (parent.children.items, 0..) |child, idx| {
             const content_size = child_sizes[idx];
-            
+
             const padding = if (is_row)
                 child.style.padding_left + child.style.padding_right
             else
@@ -294,7 +295,7 @@ pub const FlexLayout = struct {
                 child.style.margin_left + child.style.margin_right
             else
                 child.style.margin_top + child.style.margin_bottom;
-            
+
             used_space += content_size + padding + border + margin;
         }
         used_space += total_gap;
@@ -353,7 +354,7 @@ pub const FlexLayout = struct {
             // Calculate child's content area
             // child_main_size from flex basis is already the CONTENT size, use it directly!
             const child_content_main = child_main_size;
-            
+
             // Calculate full size including padding/border/margin for positioning
             const child_border_w = child.style.border_width * 2.0;
             const child_margin_main = if (is_row)
@@ -364,7 +365,7 @@ pub const FlexLayout = struct {
                 child.style.padding_left + child.style.padding_right
             else
                 child.style.padding_top + child.style.padding_bottom;
-            
+
             const child_border_main = child_content_main + child_padding_main + child_border_w;
             const child_full_main = child_border_main + child_margin_main;
 
