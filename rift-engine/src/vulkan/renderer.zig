@@ -440,7 +440,7 @@ pub const Renderer = struct {
 
         // Begin render pass
         const clear_values = [_]c.VkClearValue{
-            c.VkClearValue{ .color = c.VkClearColorValue{ .float32 = [_]f32{ 0.0, 0.0, 0.0, 1.0 } } },
+            c.VkClearValue{ .color = c.VkClearColorValue{ .float32 = [_]f32{ 0.1, 0.2, 0.3, 1.0 } } }, // Dark blue background
             c.VkClearValue{ .depthStencil = c.VkClearDepthStencilValue{ .depth = 1.0, .stencil = 0 } },
         };
 

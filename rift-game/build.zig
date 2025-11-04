@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const engine_mod = engine_dep.module("rift-engine");
-    
+
     // Add C include paths to the engine module
     engine_mod.addIncludePath(.{ .cwd_relative = "/opt/homebrew/include" });
 
@@ -36,6 +36,12 @@ pub fn build(b: *std.Build) void {
                 }),
             });
 
+            // Make compilation wait for shader compilation
+            const engine_builder = eng_mod.owner;
+            if (engine_builder.top_level_steps.get("compile-shaders")) |shader_step| {
+                exe.step.dependOn(&shader_step.step);
+            }
+
             // Link C and system libraries
             exe.linkLibC();
             exe.root_module.addIncludePath(.{ .cwd_relative = "/opt/homebrew/include" });
@@ -50,15 +56,21 @@ pub fn build(b: *std.Build) void {
     // Create examples
     const basic_shapes = createExample(b, "basic_shapes", "examples/basic_shapes.zig", target, optimize, engine_mod);
     const cubes_10k = createExample(b, "10k_cubes", "examples/10k_cubes.zig", target, optimize, engine_mod);
+    const text_demo = createExample(b, "text_demo", "examples/text_demo.zig", target, optimize, engine_mod);
+    const text_runtime = createExample(b, "text_runtime", "examples/text_runtime.zig", target, optimize, engine_mod);
 
     // Install examples
     const install_basic_shapes = b.addInstallArtifact(basic_shapes, .{});
     const install_10k_cubes = b.addInstallArtifact(cubes_10k, .{});
+    const install_text_demo = b.addInstallArtifact(text_demo, .{});
+    const install_text_runtime = b.addInstallArtifact(text_runtime, .{});
 
     // Default install step installs all examples
     // Shaders are already compiled by engine's build and embedded via @embedFile
     b.getInstallStep().dependOn(&install_basic_shapes.step);
     b.getInstallStep().dependOn(&install_10k_cubes.step);
+    b.getInstallStep().dependOn(&install_text_demo.step);
+    b.getInstallStep().dependOn(&install_text_runtime.step);
 
     // Run steps for each example
     const run_basic_shapes = b.addRunArtifact(basic_shapes);
@@ -70,6 +82,16 @@ pub fn build(b: *std.Build) void {
     run_10k_cubes.step.dependOn(&install_10k_cubes.step);
     const run_10k_cubes_step = b.step("run-10k-cubes", "Run the 10k cubes stress test");
     run_10k_cubes_step.dependOn(&run_10k_cubes.step);
+
+    const run_text_demo = b.addRunArtifact(text_demo);
+    run_text_demo.step.dependOn(&install_text_demo.step);
+    const run_text_demo_step = b.step("run-text-demo", "Run the text rendering demo");
+    run_text_demo_step.dependOn(&run_text_demo.step);
+
+    const run_text_runtime = b.addRunArtifact(text_runtime);
+    run_text_runtime.step.dependOn(&install_text_runtime.step);
+    const run_text_runtime_step = b.step("run-text-runtime", "Run the runtime MSDF text demo");
+    run_text_runtime_step.dependOn(&run_text_runtime.step);
 
     // Default "run" command runs basic shapes
     const run_step = b.step("run", "Run the basic shapes example (default)");

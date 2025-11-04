@@ -32,6 +32,11 @@ pub const Frame = struct {
             engine.pipeline.framebuffers[image_index],
             engine.swapchain.extent,
         );
+        
+        // Begin text batching for this frame
+        if (engine.text_renderer) |*tr| {
+            tr.beginFrame();
+        }
 
         return Frame{
             .engine = engine,
@@ -82,6 +87,17 @@ pub const Frame = struct {
     /// End the frame (call this in defer after beginFrame)
     pub fn end(self: *Frame) void {
         if (!self.frame_started) return;
+        
+        // Flush all batched text
+        if (self.engine.text_renderer) |*tr| {
+            tr.flush(
+                self.command_buffer,
+                self.engine.swapchain.extent.width,
+                self.engine.swapchain.extent.height,
+            ) catch |err| {
+                std.log.err("Failed to flush text: {}", .{err});
+            };
+        }
 
         // End command buffer and submit frame
         self.engine.renderer.endFrame(
@@ -130,6 +146,37 @@ pub const Frame = struct {
             .swapchain = self.engine.swapchain.swapchain,
             .pipeline = self.engine.pipeline.graphics_pipeline,
         };
+    }
+
+    /// Draw text on screen (if text renderer is available)
+    pub fn drawText(
+        self: *Frame,
+        text: []const u8,
+        x: f32,
+        y: f32,
+        scale: f32,
+        color: [4]f32,
+    ) !void {
+        if (self.engine.text_renderer) |*renderer| {
+            try renderer.drawText(
+                self.command_buffer,
+                text,
+                x,
+                y,
+                scale,
+                color,
+                self.engine.swapchain.extent.width,
+                self.engine.swapchain.extent.height,
+            );
+        }
+    }
+
+    /// Get text renderer for direct access (escape hatch for advanced use)
+    pub fn getTextRenderer(self: *Frame) ?*@import("../text/text_renderer.zig").TextRenderer {
+        if (self.engine.text_renderer) |*renderer| {
+            return renderer;
+        }
+        return null;
     }
 };
 

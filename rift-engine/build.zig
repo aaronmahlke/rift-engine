@@ -4,49 +4,75 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Create the rift-engine module
-    _ = b.addModule("rift-engine", .{
-        .root_source_file = b.path("src/engine.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-
-    // Compile shaders when building the engine
+    // Compile shaders FIRST - before creating the module
     const compile_vert = b.addSystemCommand(&[_][]const u8{
         "glslangValidator",
         "-V",
-        "src/shaders/simple.vert",
+        b.pathFromRoot("src/shaders/simple.vert"),
         "-o",
-        "src/shaders/vert.spv",
+        b.pathFromRoot("src/shaders/vert.spv"),
     });
 
     const compile_frag = b.addSystemCommand(&[_][]const u8{
         "glslangValidator",
         "-V",
-        "src/shaders/simple.frag",
+        b.pathFromRoot("src/shaders/simple.frag"),
         "-o",
-        "src/shaders/frag.spv",
+        b.pathFromRoot("src/shaders/frag.spv"),
     });
 
     const compile_triangle_vert = b.addSystemCommand(&[_][]const u8{
         "glslangValidator",
         "-V",
-        "src/shaders/triangle.vert",
+        b.pathFromRoot("src/shaders/triangle.vert"),
         "-o",
-        "src/shaders/triangle_vert.spv",
+        b.pathFromRoot("src/shaders/triangle_vert.spv"),
     });
 
     const compile_triangle_frag = b.addSystemCommand(&[_][]const u8{
         "glslangValidator",
         "-V",
-        "src/shaders/triangle.frag",
+        b.pathFromRoot("src/shaders/triangle.frag"),
         "-o",
-        "src/shaders/triangle_frag.spv",
+        b.pathFromRoot("src/shaders/triangle_frag.spv"),
     });
 
-    // Compile shaders as part of building the engine
-    b.getInstallStep().dependOn(&compile_vert.step);
-    b.getInstallStep().dependOn(&compile_frag.step);
-    b.getInstallStep().dependOn(&compile_triangle_vert.step);
-    b.getInstallStep().dependOn(&compile_triangle_frag.step);
+    // Compile text shaders
+    const compile_text_vert = b.addSystemCommand(&[_][]const u8{
+        "glslangValidator",
+        "-V",
+        b.pathFromRoot("src/shaders/text.vert"),
+        "-o",
+        b.pathFromRoot("src/shaders/text_vert.spv"),
+    });
+
+    const compile_text_frag = b.addSystemCommand(&[_][]const u8{
+        "glslangValidator",
+        "-V",
+        b.pathFromRoot("src/shaders/text.frag"),
+        "-o",
+        b.pathFromRoot("src/shaders/text_frag.spv"),
+    });
+
+    // Create a step that compiles all shaders
+    const compile_shaders_step = b.step("compile-shaders", "Compile all shaders");
+    compile_shaders_step.dependOn(&compile_vert.step);
+    compile_shaders_step.dependOn(&compile_frag.step);
+    compile_shaders_step.dependOn(&compile_triangle_vert.step);
+    compile_shaders_step.dependOn(&compile_triangle_frag.step);
+    compile_shaders_step.dependOn(&compile_text_vert.step);
+    compile_shaders_step.dependOn(&compile_text_frag.step);
+
+    // Make default build run shader compilation first
+    b.default_step.dependOn(compile_shaders_step);
+    
+    // Create the rift-engine module AFTER shaders are compiled
+    const engine_mod = b.addModule("rift-engine", .{
+        .root_source_file = b.path("src/engine.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    
+    // Add src/ to C include path for vendor libraries (stb_image)
+    engine_mod.addIncludePath(b.path("src"));
 }

@@ -14,6 +14,9 @@ pub const MeshHandle = @import("resources/mesh.zig").MeshHandle;
 pub const MaterialHandle = @import("resources/material.zig").MaterialHandle;
 pub const Vertex = @import("vulkan/pipeline.zig").Vertex;
 
+// Text rendering
+const TextRenderer = @import("text/text_renderer.zig").TextRenderer;
+
 // Vulkan backend
 const Device = @import("vulkan/device.zig").Device;
 const Swapchain = @import("vulkan/swapchain.zig").Swapchain;
@@ -59,6 +62,9 @@ pub const Engine = struct {
     // Resource managers
     mesh_manager: MeshManager,
     material_manager: MaterialManager,
+    
+    // Text renderer
+    text_renderer: ?TextRenderer,
 
     // Timing
     start_time: i64,
@@ -233,6 +239,37 @@ pub const Engine = struct {
         // Initialize resource managers
         engine.mesh_manager = MeshManager.init(allocator);
         engine.material_manager = MaterialManager.init(allocator);
+        
+        // Try to initialize text renderer (optional, may fail if font not available)
+        // Try to load font using runtime MSDF generation
+        const font_mod = @import("text/font.zig");
+        var font = font_mod.loadFontFromTTF(
+            allocator,
+            engine.device.logical_device,
+            engine.device.physical_device,
+            engine.renderer.command_pool,
+            engine.device.graphics_queue,
+            "assets/fonts/Inter-Regular.ttf",
+            null, // Use default charset
+        ) catch |err| {
+            std.log.warn("Failed to load font: {}. Text rendering will be disabled.", .{err});
+            engine.text_renderer = null;
+            return engine;
+        };
+        
+        engine.text_renderer = TextRenderer.initWithFont(
+            allocator,
+            engine.device.logical_device,
+            engine.device.physical_device,
+            engine.renderer.command_pool,
+            engine.device.graphics_queue,
+            engine.pipeline.render_pass,
+            font,
+        ) catch |err| blk: {
+            std.log.warn("Failed to initialize text renderer: {}. Text rendering will be disabled.", .{err});
+            font.deinit(engine.device.logical_device);
+            break :blk null;
+        };
 
         std.log.info("Rift Engine initialized successfully", .{});
 
@@ -242,6 +279,7 @@ pub const Engine = struct {
     pub fn deinit(self: *Engine) void {
         _ = c.vkDeviceWaitIdle(self.device.logical_device);
 
+        if (self.text_renderer) |*tr| tr.deinit();
         self.mesh_manager.deinit(self.device.logical_device);
         self.material_manager.deinit();
         self.renderer.deinit(self.device.logical_device);
