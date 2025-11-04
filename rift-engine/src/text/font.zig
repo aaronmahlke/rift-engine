@@ -31,6 +31,8 @@ pub const Font = struct {
     atlas_width: f32,
     atlas_height: f32,
     line_height: f32,
+    ascent: f32,  // Distance from baseline to top of capitals (normalized)
+    descent: f32, // Distance from baseline to bottom of descenders (normalized, typically negative)
     px_range: f32, // MSDF pixel range
 
     pub fn deinit(self: *Font, device: anytype) void {
@@ -275,9 +277,11 @@ pub fn loadFontFromTTF(
         }
     }
 
-    // Calculate line height from font metrics
+    // Calculate font metrics (normalized by units_per_em)
     const ascent_f = @as(f32, @floatFromInt(baked.ascent));
     const descent_f = @as(f32, @floatFromInt(baked.descent));
+    const ascent = ascent_f / units_per_em_f;
+    const descent = descent_f / units_per_em_f;
     const line_height = (ascent_f - descent_f) / units_per_em_f;
 
     return Font{
@@ -287,6 +291,8 @@ pub fn loadFontFromTTF(
         .atlas_width = atlas_width_f,
         .atlas_height = atlas_height_f,
         .line_height = line_height,
+        .ascent = ascent,
+        .descent = descent,
         .px_range = 2.0, // Match our MSDF generation (updated to 2.0)
     };
 }

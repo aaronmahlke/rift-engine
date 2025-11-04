@@ -20,6 +20,9 @@ pub const Vertex = @import("vulkan/pipeline.zig").Vertex;
 // Text rendering
 const TextRenderer = @import("text/text_renderer.zig").TextRenderer;
 
+// UI System
+pub const ui = @import("ui.zig");
+
 // Vulkan backend
 const Device = @import("vulkan/device.zig").Device;
 const Swapchain = @import("vulkan/swapchain.zig").Swapchain;

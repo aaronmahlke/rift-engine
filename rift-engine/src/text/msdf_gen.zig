@@ -104,7 +104,7 @@ pub const MSDFGenerator = struct {
         const translate_x = outline.xmin * scale - (texture_width - glyph_width) / 2.0;
         const translate_y = outline.ymin * scale - (texture_height - glyph_height) / 2.0;
 
-        // Process each pixel
+        // Process each pixel (flip Y so texture is top-down, Y=0 at top)
         var y: u32 = 0;
         while (y < self.height) : (y += 1) {
             var x: u32 = 0;
@@ -116,8 +116,9 @@ pub const MSDFGenerator = struct {
                 // Calculate MSDF value at this pixel
                 const msdf = try self.calculateMSDFAtPoint(outline, px, py, scale);
 
-                // Store in output buffer
-                const idx = (y * self.width + x) * 3;
+                // Store in output buffer with Y-flip
+                const flipped_y = self.height - 1 - y;
+                const idx = (flipped_y * self.width + x) * 3;
                 output[idx + 0] = @intFromFloat(@max(0, @min(255, msdf.r * 255.0)));
                 output[idx + 1] = @intFromFloat(@max(0, @min(255, msdf.g * 255.0)));
                 output[idx + 2] = @intFromFloat(@max(0, @min(255, msdf.b * 255.0)));

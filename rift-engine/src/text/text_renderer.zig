@@ -490,10 +490,12 @@ pub const TextRenderer = struct {
             const glyph = self.font.getGlyph(codepoint) orelse continue;
             
             // Calculate quad vertices
+            // Note: cursor_y is baseline, plane_top/bottom are relative to baseline
+            // In top-left coordinate system (Y down), negate Y to flip orientation
             const x0 = cursor_x + glyph.plane_left * scale;
-            const y0 = cursor_y + glyph.plane_bottom * scale;
+            const y0 = cursor_y - glyph.plane_top * scale;  // Top of glyph (above baseline)
             const x1 = cursor_x + glyph.plane_right * scale;
-            const y1 = cursor_y + glyph.plane_top * scale;
+            const y1 = cursor_y - glyph.plane_bottom * scale;  // Bottom of glyph (below baseline)
             
             // Get UV coordinates
             const uvs = self.font.getGlyphUVs(glyph);

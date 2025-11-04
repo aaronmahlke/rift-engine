@@ -1,0 +1,381 @@
+const std = @import("std");
+const Element = @import("element.zig").Element;
+const ElementType = @import("element.zig").ElementType;
+const c = @import("../c.zig");
+const TextRenderer = @import("../text/text_renderer.zig").TextRenderer;
+const BlockLayout = @import("block_layout.zig").BlockLayout;
+const TextMeasure = @import("text_measure.zig").TextMeasure;
+
+/// Push constants for UI rectangles
+const RectPushConstants = extern struct {
+    screen_size: [2]f32,
+    position: [2]f32,
+    size: [2]f32,
+    _padding: [2]f32 = .{ 0.0, 0.0 }, // Padding to align color to 16 bytes
+    color: [4]f32,
+};
+
+/// UI Renderer - renders UI elements to the screen
+pub const UIRenderer = struct {
+    allocator: std.mem.Allocator,
+    device: c.VkDevice,
+
+    // Vulkan resources for rectangle rendering
+    pipeline: c.VkPipeline,
+    pipeline_layout: c.VkPipelineLayout,
+
+    // Text renderer (optional, for text elements)
+    text_renderer: ?*TextRenderer,
+
+    // Block layout engine
+    block_layout: BlockLayout,
+
+    pub fn init(allocator: std.mem.Allocator, device: c.VkDevice, render_pass: c.VkRenderPass, text_renderer: ?*TextRenderer) !UIRenderer {
+        // Create pipeline layout with push constants
+        const push_constant_range = c.VkPushConstantRange{
+            .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT,
+            .offset = 0,
+            .size = @sizeOf(RectPushConstants),
+        };
+
+        const pipeline_layout_info = c.VkPipelineLayoutCreateInfo{
+            .sType = c.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = 0,
+            .pSetLayouts = null,
+            .pushConstantRangeCount = 1,
+            .pPushConstantRanges = &push_constant_range,
+            .flags = 0,
+            .pNext = null,
+        };
+
+        var pipeline_layout: c.VkPipelineLayout = undefined;
+        const result = c.vkCreatePipelineLayout(device, &pipeline_layout_info, null, &pipeline_layout);
+        if (result != c.VK_SUCCESS) return error.PipelineLayoutCreationFailed;
+        errdefer c.vkDestroyPipelineLayout(device, pipeline_layout, null);
+
+        // Create pipeline
+        const pipeline = try createRectPipeline(allocator, device, render_pass, pipeline_layout);
+
+        // Create text measurer if we have a text renderer
+        const text_measure = if (text_renderer) |tr| TextMeasure.init(&tr.font) else null;
+
+        return UIRenderer{
+            .allocator = allocator,
+            .device = device,
+            .pipeline = pipeline,
+            .pipeline_layout = pipeline_layout,
+            .text_renderer = text_renderer,
+            .block_layout = BlockLayout.init(text_measure),
+        };
+    }
+
+    pub fn deinit(self: *UIRenderer) void {
+        c.vkDestroyPipeline(self.device, self.pipeline, null);
+        c.vkDestroyPipelineLayout(self.device, self.pipeline_layout, null);
+    }
+
+    /// Render a UI tree starting from root
+    pub fn render(self: *UIRenderer, root: *Element, command_buffer: c.VkCommandBuffer, width: u32, height: u32) !void {
+        // Layout pass - use block layout
+        const viewport_width = @as(f32, @floatFromInt(width));
+        const viewport_height = @as(f32, @floatFromInt(height));
+        self.block_layout.layout(root, viewport_width, viewport_height, 0);
+
+        // Bind pipeline
+        c.vkCmdBindPipeline(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline);
+
+        // Render pass - draw all elements
+        try self.renderElement(root, command_buffer, width, height);
+    }
+
+    /// Render an element and its children
+    fn renderElement(self: *UIRenderer, elem: *Element, command_buffer: c.VkCommandBuffer, width: u32, height: u32) !void {
+        switch (elem.element_type) {
+            .box => {
+                // Draw background rectangle
+                try self.drawRect(
+                    command_buffer,
+                    elem.layout.x,
+                    elem.layout.y,
+                    elem.layout.width,
+                    elem.layout.height,
+                    elem.style.background_color,
+                    width,
+                    height,
+                );
+            },
+            .text => {
+                // Draw text (if text renderer available)
+                if (self.text_renderer) |tr| {
+                    if (elem.text_content) |text| {
+                        // Text rendering uses baseline coordinates
+                        // Center text vertically: baseline is positioned so that the visual
+                        // center of the text ((ascent + descent)/2) aligns with content box center
+                        // In top-left coords: baseline = center + (ascent + descent) / 2
+                        const ascent = tr.font.ascent * elem.style.font_size;
+                        const descent = tr.font.descent * elem.style.font_size;
+                        const baseline_y = elem.layout.content_y + elem.layout.content_height * 0.5 + (ascent + descent) * 0.5;
+
+                        try tr.drawText(
+                            command_buffer,
+                            text,
+                            elem.layout.content_x,
+                            baseline_y,
+                            elem.style.font_size,
+                            elem.style.text_color,
+                            width,
+                            height,
+                        );
+                    }
+                }
+            },
+        }
+
+        // Render children (on top of parent)
+        for (elem.children.items) |child| {
+            try self.renderElement(child, command_buffer, width, height);
+        }
+    }
+
+    /// Draw a colored rectangle
+    fn drawRect(
+        self: *UIRenderer,
+        command_buffer: c.VkCommandBuffer,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [4]f32,
+        screen_width: u32,
+        screen_height: u32,
+    ) !void {
+        // Set push constants
+        const push_constants = RectPushConstants{
+            .screen_size = .{ @floatFromInt(screen_width), @floatFromInt(screen_height) },
+            .position = .{ x, y },
+            .size = .{ w, h },
+            .color = color,
+        };
+
+        c.vkCmdPushConstants(
+            command_buffer,
+            self.pipeline_layout,
+            c.VK_SHADER_STAGE_VERTEX_BIT,
+            0,
+            @sizeOf(RectPushConstants),
+            &push_constants,
+        );
+
+        // Draw 6 vertices (2 triangles forming a quad)
+        c.vkCmdDraw(command_buffer, 6, 1, 0, 0);
+    }
+};
+
+/// Create the rectangle rendering pipeline
+fn createRectPipeline(
+    allocator: std.mem.Allocator,
+    device: c.VkDevice,
+    render_pass: c.VkRenderPass,
+    pipeline_layout: c.VkPipelineLayout,
+) !c.VkPipeline {
+    // Load shaders
+    const vert_embedded = @embedFile("../shaders/ui_rect_vert.spv");
+    const vert_shader_code = try allocator.alignedAlloc(u8, @enumFromInt(2), vert_embedded.len);
+    defer allocator.free(vert_shader_code);
+    @memcpy(vert_shader_code, vert_embedded);
+
+    const frag_embedded = @embedFile("../shaders/ui_rect_frag.spv");
+    const frag_shader_code = try allocator.alignedAlloc(u8, @enumFromInt(2), frag_embedded.len);
+    defer allocator.free(frag_shader_code);
+    @memcpy(frag_shader_code, frag_embedded);
+
+    // Create shader modules
+    const vert_shader_module = try createShaderModule(device, vert_shader_code);
+    defer c.vkDestroyShaderModule(device, vert_shader_module, null);
+
+    const frag_shader_module = try createShaderModule(device, frag_shader_code);
+    defer c.vkDestroyShaderModule(device, frag_shader_module, null);
+
+    // Shader stages
+    const vert_stage_info = c.VkPipelineShaderStageCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = c.VK_SHADER_STAGE_VERTEX_BIT,
+        .module = vert_shader_module,
+        .pName = "main",
+        .pSpecializationInfo = null,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const frag_stage_info = c.VkPipelineShaderStageCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = c.VK_SHADER_STAGE_FRAGMENT_BIT,
+        .module = frag_shader_module,
+        .pName = "main",
+        .pSpecializationInfo = null,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    const shader_stages = [_]c.VkPipelineShaderStageCreateInfo{ vert_stage_info, frag_stage_info };
+
+    // No vertex input (we generate vertices in the shader from gl_VertexIndex)
+    const vertex_input_info = c.VkPipelineVertexInputStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = 0,
+        .pVertexBindingDescriptions = null,
+        .vertexAttributeDescriptionCount = 0,
+        .pVertexAttributeDescriptions = null,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Input assembly
+    const input_assembly = c.VkPipelineInputAssemblyStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = c.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        .primitiveRestartEnable = c.VK_FALSE,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Viewport and scissor (dynamic)
+    const viewport_state = c.VkPipelineViewportStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1,
+        .pViewports = null,
+        .scissorCount = 1,
+        .pScissors = null,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Rasterization
+    const rasterizer = c.VkPipelineRasterizationStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .depthClampEnable = c.VK_FALSE,
+        .rasterizerDiscardEnable = c.VK_FALSE,
+        .polygonMode = c.VK_POLYGON_MODE_FILL,
+        .lineWidth = 1.0,
+        .cullMode = 0, // No culling for UI
+        .frontFace = c.VK_FRONT_FACE_CLOCKWISE,
+        .depthBiasEnable = c.VK_FALSE,
+        .depthBiasConstantFactor = 0.0,
+        .depthBiasClamp = 0.0,
+        .depthBiasSlopeFactor = 0.0,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Multisampling
+    const multisampling = c.VkPipelineMultisampleStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .sampleShadingEnable = c.VK_FALSE,
+        .rasterizationSamples = c.VK_SAMPLE_COUNT_1_BIT,
+        .minSampleShading = 1.0,
+        .pSampleMask = null,
+        .alphaToCoverageEnable = c.VK_FALSE,
+        .alphaToOneEnable = c.VK_FALSE,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Color blending (enable alpha blending for UI)
+    const color_blend_attachment = c.VkPipelineColorBlendAttachmentState{
+        .colorWriteMask = c.VK_COLOR_COMPONENT_R_BIT | c.VK_COLOR_COMPONENT_G_BIT | c.VK_COLOR_COMPONENT_B_BIT | c.VK_COLOR_COMPONENT_A_BIT,
+        .blendEnable = c.VK_TRUE,
+        .srcColorBlendFactor = c.VK_BLEND_FACTOR_SRC_ALPHA,
+        .dstColorBlendFactor = c.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorBlendOp = c.VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = c.VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = c.VK_BLEND_FACTOR_ZERO,
+        .alphaBlendOp = c.VK_BLEND_OP_ADD,
+    };
+
+    const color_blending = c.VkPipelineColorBlendStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .logicOpEnable = c.VK_FALSE,
+        .logicOp = c.VK_LOGIC_OP_COPY,
+        .attachmentCount = 1,
+        .pAttachments = &color_blend_attachment,
+        .blendConstants = [_]f32{ 0.0, 0.0, 0.0, 0.0 },
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Dynamic states
+    const dynamic_states = [_]c.VkDynamicState{ c.VK_DYNAMIC_STATE_VIEWPORT, c.VK_DYNAMIC_STATE_SCISSOR };
+    const dynamic_state = c.VkPipelineDynamicStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = dynamic_states.len,
+        .pDynamicStates = &dynamic_states,
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Depth stencil (no depth test for UI)
+    const depth_stencil = c.VkPipelineDepthStencilStateCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = c.VK_FALSE,
+        .depthWriteEnable = c.VK_FALSE,
+        .depthCompareOp = c.VK_COMPARE_OP_LESS,
+        .depthBoundsTestEnable = c.VK_FALSE,
+        .minDepthBounds = 0.0,
+        .maxDepthBounds = 1.0,
+        .stencilTestEnable = c.VK_FALSE,
+        .front = std.mem.zeroes(c.VkStencilOpState),
+        .back = std.mem.zeroes(c.VkStencilOpState),
+        .flags = 0,
+        .pNext = null,
+    };
+
+    // Create pipeline
+    const pipeline_info = c.VkGraphicsPipelineCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = 2,
+        .pStages = &shader_stages,
+        .pVertexInputState = &vertex_input_info,
+        .pInputAssemblyState = &input_assembly,
+        .pViewportState = &viewport_state,
+        .pRasterizationState = &rasterizer,
+        .pMultisampleState = &multisampling,
+        .pDepthStencilState = &depth_stencil,
+        .pColorBlendState = &color_blending,
+        .pDynamicState = &dynamic_state,
+        .layout = pipeline_layout,
+        .renderPass = render_pass,
+        .subpass = 0,
+        .basePipelineHandle = null,
+        .basePipelineIndex = -1,
+        .flags = 0,
+        .pNext = null,
+        .pTessellationState = null,
+    };
+
+    var pipeline: c.VkPipeline = undefined;
+    const result = c.vkCreateGraphicsPipelines(device, null, 1, &pipeline_info, null, &pipeline);
+    if (result != c.VK_SUCCESS) {
+        std.log.err("Failed to create UI rect pipeline. Error code: {}", .{result});
+        return error.PipelineCreationFailed;
+    }
+
+    return pipeline;
+}
+
+fn createShaderModule(device: c.VkDevice, code: []const u8) !c.VkShaderModule {
+    const create_info = c.VkShaderModuleCreateInfo{
+        .sType = c.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = code.len,
+        .pCode = @ptrCast(@alignCast(code.ptr)),
+        .flags = 0,
+        .pNext = null,
+    };
+
+    var shader_module: c.VkShaderModule = undefined;
+    const result = c.vkCreateShaderModule(device, &create_info, null, &shader_module);
+    if (result != c.VK_SUCCESS) {
+        return error.ShaderModuleCreationFailed;
+    }
+
+    return shader_module;
+}

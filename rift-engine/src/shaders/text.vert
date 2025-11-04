@@ -20,11 +20,8 @@ layout(push_constant) uniform PushConstants {
 
 void main() {
     // inPosition is already in pixel space (pre-transformed)
-    // Just convert to NDC
+    // Just convert to NDC (matching UI coordinate system: top-left origin)
     vec2 ndc = (inPosition / push.screenSize) * 2.0 - 1.0;
-    
-    // Flip Y axis (Vulkan has Y down, we want Y up for text)
-    ndc.y = -ndc.y;
     
     gl_Position = vec4(ndc, 0.0, 1.0);
     fragTexCoord = inTexCoord;

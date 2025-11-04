@@ -54,6 +54,23 @@ pub fn build(b: *std.Build) void {
         b.pathFromRoot("src/shaders/text_frag.spv"),
     });
 
+    // Compile UI rect shaders
+    const compile_ui_rect_vert = b.addSystemCommand(&[_][]const u8{
+        "glslangValidator",
+        "-V",
+        b.pathFromRoot("src/shaders/ui_rect.vert"),
+        "-o",
+        b.pathFromRoot("src/shaders/ui_rect_vert.spv"),
+    });
+
+    const compile_ui_rect_frag = b.addSystemCommand(&[_][]const u8{
+        "glslangValidator",
+        "-V",
+        b.pathFromRoot("src/shaders/ui_rect.frag"),
+        "-o",
+        b.pathFromRoot("src/shaders/ui_rect_frag.spv"),
+    });
+
     // Create a step that compiles all shaders
     const compile_shaders_step = b.step("compile-shaders", "Compile all shaders");
     compile_shaders_step.dependOn(&compile_vert.step);
@@ -62,6 +79,8 @@ pub fn build(b: *std.Build) void {
     compile_shaders_step.dependOn(&compile_triangle_frag.step);
     compile_shaders_step.dependOn(&compile_text_vert.step);
     compile_shaders_step.dependOn(&compile_text_frag.step);
+    compile_shaders_step.dependOn(&compile_ui_rect_vert.step);
+    compile_shaders_step.dependOn(&compile_ui_rect_frag.step);
 
     // Make default build run shader compilation first
     b.default_step.dependOn(compile_shaders_step);
