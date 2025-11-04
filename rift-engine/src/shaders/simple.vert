@@ -1,7 +1,12 @@
 #version 450
 
-layout(binding = 0) uniform UniformBufferObject {
+// Push constants for per-object data (model matrix)
+layout(push_constant) uniform PushConstants {
     mat4 model;
+} push;
+
+// Uniform buffer for shared data (view/proj)
+layout(binding = 0) uniform UniformBufferObject {
     mat4 view;
     mat4 proj;
 } ubo;
@@ -12,8 +17,7 @@ layout(location = 1) in vec3 inColor;
 layout(location = 0) out vec3 fragColor;
 
 void main() {
-    // No instancing - just render at the vertex position
-    gl_Position = ubo.proj * ubo.view * ubo.model * vec4(inPosition, 1.0);
+    gl_Position = ubo.proj * ubo.view * push.model * vec4(inPosition, 1.0);
     fragColor = inColor;
 }
 

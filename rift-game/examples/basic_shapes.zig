@@ -24,13 +24,27 @@ pub fn main() !void {
     var world = try engine.createWorld();
     defer world.deinit();
 
-    // Spawn ONE cube to test (at position that was working)
+    // Create sphere mesh
+    const sphere_data = try RiftEngine.shapes.sphere(allocator, 32);
+    defer sphere_data.deinit(allocator);
+    const sphere_mesh = try engine.createMesh(sphere_data.vertices, sphere_data.indices);
+
+    // Spawn cube (left)
     const cube_entity = try world.spawn();
     try world.set(cube_entity, .transform, RiftEngine.Transform{
-        .position = .{ 0, 0, -2 },
+        .position = .{ -1.5, 0, -5 },
     });
     try world.set(cube_entity, .mesh, RiftEngine.components.MeshComponent{
         .mesh = cube_mesh,
+    });
+
+    // Spawn sphere (right)
+    const sphere_entity = try world.spawn();
+    try world.set(sphere_entity, .transform, RiftEngine.Transform{
+        .position = .{ 1.5, 0, -5 },
+    });
+    try world.set(sphere_entity, .mesh, RiftEngine.components.MeshComponent{
+        .mesh = sphere_mesh,
     });
 
     std.log.info("Spawned cube and sphere!", .{});

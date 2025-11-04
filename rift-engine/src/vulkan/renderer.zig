@@ -209,21 +209,13 @@ pub const Renderer = struct {
         c.vkDestroyCommandPool(device, self.command_pool, null);
     }
 
-    pub fn updateUniformBufferWithTransform(
+    /// Update shared uniform buffer (view/proj) - call once per frame
+    pub fn updateSharedUniforms(
         self: Renderer,
         device: c.VkDevice,
-        time: f32,
         extent: c.VkExtent2D,
-        transform: @import("../ecs/components.zig").Transform,
     ) !void {
         const math = @import("../math.zig");
-        
-        // NO TRANSPOSE! Rotate THEN translate (correct order)
-        const translation = math.Mat4.translate(transform.position[0], transform.position[1], transform.position[2]);
-        const rot_x = math.Mat4.rotateX(time * 0.5);
-        const rot_y = math.Mat4.rotateY(time * 0.7);
-        const rotation = math.Mat4.multiply(rot_y, rot_x);
-        const model = math.Mat4.multiply(rotation, translation); // Swapped order!
         
         const view = math.Mat4.identity();
         const aspect = @as(f32, @floatFromInt(extent.width)) / @as(f32, @floatFromInt(extent.height));
@@ -231,12 +223,23 @@ pub const Renderer = struct {
         const proj = math.Mat4.perspective(fov, aspect, 0.1, 100.0);
         
         var ubo = math.UniformBufferObject{
-            .model = model,
             .view = view,
             .proj = proj,
         };
         const data = std.mem.asBytes(&ubo);
         try self.uniform_buffers[self.current_frame].upload(device, data);
+    }
+    
+    /// Build model matrix from transform
+    pub fn buildModelMatrix(transform: @import("../ecs/components.zig").Transform, time: f32) @import("../math.zig").Mat4 {
+        const math = @import("../math.zig");
+        
+        // Rotate THEN translate (correct order for local rotation)
+        const translation = math.Mat4.translate(transform.position[0], transform.position[1], transform.position[2]);
+        const rot_x = math.Mat4.rotateX(time * 0.5);
+        const rot_y = math.Mat4.rotateY(time * 0.7);
+        const rotation = math.Mat4.multiply(rot_y, rot_x);
+        return math.Mat4.multiply(rotation, translation);
     }
     
     pub fn updateUniformBuffer(self: Renderer, device: c.VkDevice, time: f32, extent: c.VkExtent2D) !void {
@@ -477,7 +480,7 @@ pub const Renderer = struct {
         _ = image_index; // Unused but kept for future use
     }
 
-    /// Record a single draw call
+    /// Record a single draw call with push constants
     pub fn recordDrawCall(
         self: *Renderer,
         command_buffer: c.VkCommandBuffer,
@@ -487,7 +490,19 @@ pub const Renderer = struct {
         vertex_count: u32,
         index_buffer: ?c.VkBuffer,
         index_count: u32,
+        model_matrix: @import("../math.zig").Mat4,
     ) !void {
+        // Push model matrix
+        const push_constants = @import("../math.zig").PushConstants{ .model = model_matrix };
+        c.vkCmdPushConstants(
+            command_buffer,
+            pipeline_layout,
+            c.VK_SHADER_STAGE_VERTEX_BIT,
+            0,
+            @sizeOf(@import("../math.zig").PushConstants),
+            &push_constants,
+        );
+        
         // Bind pipeline
         c.vkCmdBindPipeline(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 

@@ -118,7 +118,10 @@ pub const Mat4 = extern struct {
 };
 
 pub const UniformBufferObject = extern struct {
-    model: Mat4,
     view: Mat4,
     proj: Mat4,
+};
+
+pub const PushConstants = extern struct {
+    model: Mat4,
 };

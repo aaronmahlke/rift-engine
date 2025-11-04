@@ -292,12 +292,19 @@ fn createDescriptorSetLayout(device: c.VkDevice) !c.VkDescriptorSetLayout {
 }
 
 fn createPipelineLayout(device: c.VkDevice, descriptor_set_layout: c.VkDescriptorSetLayout) !c.VkPipelineLayout {
+    // Push constant range for model matrix (64 bytes = 16 floats)
+    const push_constant_range = c.VkPushConstantRange{
+        .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT,
+        .offset = 0,
+        .size = 64, // sizeof(mat4) = 16 * 4 bytes
+    };
+    
     const pipeline_layout_info = c.VkPipelineLayoutCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1,
         .pSetLayouts = &descriptor_set_layout,
-        .pushConstantRangeCount = 0,
-        .pPushConstantRanges = null,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push_constant_range,
         .flags = 0,
         .pNext = null,
     };

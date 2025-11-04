@@ -46,7 +46,13 @@ pub const Frame = struct {
     pub fn renderWorld(self: *Frame, world: *World) !void {
         if (!self.frame_started) return error.FrameNotStarted;
 
-        // Render each entity separately (simple approach - no batching yet)
+        // Update shared uniforms (view/proj) once per frame
+        try self.engine.renderer.updateSharedUniforms(
+            self.engine.device.logical_device,
+            self.engine.swapchain.extent,
+        );
+
+        // Render each entity separately
         // TODO: Batch by mesh+material for better performance
         for (world.entities.items) |entity| {
             if (!world.meshes.has(entity) or !world.transforms.has(entity)) continue;
@@ -55,15 +61,11 @@ pub const Frame = struct {
             const transform = world.transforms.get(entity).?;
             const mesh = self.engine.mesh_manager.get(mesh_comp.mesh) orelse continue;
 
-            // Update uniforms with this entity's transform
-            try self.engine.renderer.updateUniformBufferWithTransform(
-                self.engine.device.logical_device,
-                self.time,
-                self.engine.swapchain.extent,
-                transform.*,
-            );
+            // Build model matrix for this entity
+            const Renderer = @import("../vulkan/renderer.zig").Renderer;
+            const model_matrix = Renderer.buildModelMatrix(transform.*, self.time);
 
-            // Record draw call for this entity
+            // Record draw call with push constants
             try self.engine.renderer.recordDrawCall(
                 self.command_buffer,
                 self.engine.pipeline.graphics_pipeline,
@@ -72,6 +74,7 @@ pub const Frame = struct {
                 mesh.vertex_count,
                 if (mesh.index_buffer) |*ib| ib.buffer else null,
                 mesh.index_count,
+                model_matrix,
             );
         }
     }

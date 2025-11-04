@@ -141,6 +141,7 @@ pub const VkWriteDescriptorSet = c_impl.VkWriteDescriptorSet;
 
 // Vulkan constants
 pub const VK_EXT_DEBUG_UTILS_EXTENSION_NAME = c_impl.VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+pub const VkPushConstantRange = c_impl.struct_VkPushConstantRange;
 pub const VK_SUCCESS = c_impl.VK_SUCCESS;
 pub const VK_ERROR_OUT_OF_DATE_KHR = c_impl.VK_ERROR_OUT_OF_DATE_KHR;
 pub const VK_SUBOPTIMAL_KHR = c_impl.VK_SUBOPTIMAL_KHR;
@@ -338,5 +339,6 @@ pub const vkMapMemory = c_impl.vkMapMemory;
 pub const vkUnmapMemory = c_impl.vkUnmapMemory;
 pub const vkGetPhysicalDeviceMemoryProperties = c_impl.vkGetPhysicalDeviceMemoryProperties;
 pub const vkCmdBindVertexBuffers = c_impl.vkCmdBindVertexBuffers;
+pub const vkCmdPushConstants = c_impl.vkCmdPushConstants;
 pub const vkEnumerateInstanceLayerProperties = c_impl.vkEnumerateInstanceLayerProperties;
 pub const vkGetInstanceProcAddr = c_impl.vkGetInstanceProcAddr;
