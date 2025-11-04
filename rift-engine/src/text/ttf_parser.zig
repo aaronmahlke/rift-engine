@@ -345,8 +345,15 @@ pub const TTFParser = struct {
         const ymax = readI16(self.data, glyph_data_offset + 8);
         
         if (num_contours < 0) {
-            // Composite glyph - not implemented yet
-            return error.CompositeGlyphNotSupported;
+            // Composite glyph - made up of other glyphs
+            return try self.parseCompositeGlyph(
+                glyph_data_offset + 10,
+                glyph_index,
+                @floatFromInt(xmin),
+                @floatFromInt(ymin),
+                @floatFromInt(xmax),
+                @floatFromInt(ymax),
+            );
         }
         
         return try self.parseSimpleGlyph(
@@ -523,6 +530,128 @@ pub const TTFParser = struct {
         
         return GlyphOutline{
             .contours = contours,
+            .advance_width = try self.getAdvanceWidth(glyph_index),
+            .left_side_bearing = try self.getLeftSideBearing(glyph_index),
+            .xmin = xmin,
+            .ymin = ymin,
+            .xmax = xmax,
+            .ymax = ymax,
+        };
+    }
+    
+    /// Parse a composite glyph (made up of multiple simple glyphs)
+    fn parseCompositeGlyph(
+        self: *TTFParser,
+        offset: u32,
+        glyph_index: u16,
+        xmin: f32,
+        ymin: f32,
+        xmax: f32,
+        ymax: f32,
+    ) !GlyphOutline {
+        // Composite glyph flags
+        const ARG_1_AND_2_ARE_WORDS: u16 = 0x0001;
+        const ARGS_ARE_XY_VALUES: u16 = 0x0002;
+        const WE_HAVE_A_SCALE: u16 = 0x0008;
+        const MORE_COMPONENTS: u16 = 0x0020;
+        const WE_HAVE_AN_X_AND_Y_SCALE: u16 = 0x0040;
+        const WE_HAVE_A_TWO_BY_TWO: u16 = 0x0080;
+        
+        var contours_list = std.ArrayList(Contour){};
+        errdefer {
+            for (contours_list.items) |*contour| {
+                contour.deinit(self.allocator);
+            }
+            contours_list.deinit(self.allocator);
+        }
+        
+        var current_offset = offset;
+        var more_components = true;
+        
+        while (more_components) {
+            if (current_offset + 4 > self.data.len) return error.InvalidFont;
+            
+            const flags = readU16(self.data, current_offset);
+            const component_glyph_index = readU16(self.data, current_offset + 2);
+            current_offset += 4;
+            
+            // Read offset/transformation
+            var offset_x: f32 = 0;
+            var offset_y: f32 = 0;
+            
+            if ((flags & ARGS_ARE_XY_VALUES) != 0) {
+                // Arguments are x/y offsets
+                if ((flags & ARG_1_AND_2_ARE_WORDS) != 0) {
+                    // 16-bit signed offsets
+                    if (current_offset + 4 > self.data.len) return error.InvalidFont;
+                    offset_x = @floatFromInt(readI16(self.data, current_offset));
+                    offset_y = @floatFromInt(readI16(self.data, current_offset + 2));
+                    current_offset += 4;
+                } else {
+                    // 8-bit signed offsets
+                    if (current_offset + 2 > self.data.len) return error.InvalidFont;
+                    offset_x = @floatFromInt(@as(i8, @bitCast(self.data[current_offset])));
+                    offset_y = @floatFromInt(@as(i8, @bitCast(self.data[current_offset + 1])));
+                    current_offset += 2;
+                }
+            } else {
+                // Arguments are point numbers (not implemented)
+                // Just skip them
+                if ((flags & ARG_1_AND_2_ARE_WORDS) != 0) {
+                    current_offset += 4;
+                } else {
+                    current_offset += 2;
+                }
+            }
+            
+            // Skip transformation matrices (we'll use simple offset only)
+            if ((flags & WE_HAVE_A_SCALE) != 0) {
+                current_offset += 2; // Skip F2DOT14 scale
+            } else if ((flags & WE_HAVE_AN_X_AND_Y_SCALE) != 0) {
+                current_offset += 4; // Skip two F2DOT14 scales
+            } else if ((flags & WE_HAVE_A_TWO_BY_TWO) != 0) {
+                current_offset += 8; // Skip 2x2 transformation matrix
+            }
+            
+            // Get the component glyph's data directly (avoid recursion)
+            const comp_offset = try self.getGlyphOffset(component_glyph_index);
+            const comp_next_offset = try self.getGlyphOffset(component_glyph_index + 1);
+            
+            if (comp_offset != comp_next_offset) {
+                const comp_data_offset = self.glyf_offset + comp_offset;
+                const comp_num_contours = readI16(self.data, comp_data_offset);
+                
+                // Only process simple glyphs as components (not nested composites)
+                if (comp_num_contours >= 0) {
+                    var comp_outline = try self.parseSimpleGlyph(
+                        comp_data_offset + 10,
+                        @intCast(comp_num_contours),
+                        component_glyph_index,
+                        0, 0, 0, 0, // We don't care about bounds for components
+                    );
+                    defer comp_outline.deinit(self.allocator);
+                    
+                    // Copy and offset the component's contours
+                    for (comp_outline.contours) |contour| {
+                        var points = try self.allocator.alloc(Point, contour.points.len);
+                        for (contour.points, 0..) |point, i| {
+                            points[i] = Point{
+                                .x = point.x + offset_x,
+                                .y = point.y + offset_y,
+                                .on_curve = point.on_curve,
+                                .edge_color = point.edge_color,
+                            };
+                        }
+                        try contours_list.append(self.allocator, Contour{ .points = points });
+                    }
+                }
+            }
+            
+            more_components = (flags & MORE_COMPONENTS) != 0;
+        }
+        
+        return GlyphOutline{
+            .contours = try contours_list.toOwnedSlice(self.allocator),
             .advance_width = try self.getAdvanceWidth(glyph_index),
             .left_side_bearing = try self.getLeftSideBearing(glyph_index),
             .xmin = xmin,

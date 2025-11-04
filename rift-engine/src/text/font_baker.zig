@@ -111,8 +111,9 @@ pub const FontBaker = struct {
                 self.range,
             );
             
-            // Pack with actual size needed
-            const rect = try packer.pack(box.width, box.height);
+            // Pack with actual size needed + padding to prevent bleeding
+            const padding = 2; // 2 pixel padding around each glyph
+            const rect = try packer.pack(box.width + padding * 2, box.height + padding * 2);
             if (rect == null) {
                 return error.AtlasFull;
             }
@@ -173,13 +174,14 @@ pub const FontBaker = struct {
                     .{@as(u8, @intCast(codepoint)), codepoint, avg_r, avg_g, avg_b, scale, box.width, box.height, self.range});
             }
             
-            // Copy MSDF data into atlas
+            // Copy MSDF data into atlas with padding offset
             const r = rect.?;
             var y: u32 = 0;
             while (y < box.height) : (y += 1) {
-                const atlas_y = r.y + y;
+                const atlas_y = r.y + padding + y;
+                const atlas_x = r.x + padding;
                 const src_offset = y * box.width * 3;
-                const dst_offset = (atlas_y * final_width + r.x) * 3;
+                const dst_offset = (atlas_y * final_width + atlas_x) * 3;
                 const row_size = box.width * 3;
                 @memcpy(atlas_pixels[dst_offset..dst_offset + row_size], msdf_data[src_offset..src_offset + row_size]);
             }
@@ -200,12 +202,12 @@ pub const FontBaker = struct {
                     .{plane.left, plane.bottom, plane.right, plane.top});
             }
             
-            // Store metadata
+            // Store metadata (with padding offset applied)
             try glyph_metadata.append(self.allocator, GlyphMetadata{
                 .codepoint = codepoint,
                 .glyph_index = glyph_idx,
-                .atlas_x = r.x,
-                .atlas_y = r.y,
+                .atlas_x = r.x + padding,
+                .atlas_y = r.y + padding,
                 .width = box.width,
                 .height = box.height,
                 .advance_width = outline.advance_width,
