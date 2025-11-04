@@ -11,6 +11,17 @@ pub const GLFW_CLIENT_API = c_impl.GLFW_CLIENT_API;
 pub const GLFW_NO_API = c_impl.GLFW_NO_API;
 pub const GLFW_RESIZABLE = c_impl.GLFW_RESIZABLE;
 pub const GLFW_KEY_ESCAPE = c_impl.GLFW_KEY_ESCAPE;
+pub const GLFW_KEY_EQUAL = c_impl.GLFW_KEY_EQUAL;
+pub const GLFW_KEY_MINUS = c_impl.GLFW_KEY_MINUS;
+pub const GLFW_KEY_R = c_impl.GLFW_KEY_R;
+pub const GLFW_KEY_W = c_impl.GLFW_KEY_W;
+pub const GLFW_KEY_A = c_impl.GLFW_KEY_A;
+pub const GLFW_KEY_S = c_impl.GLFW_KEY_S;
+pub const GLFW_KEY_D = c_impl.GLFW_KEY_D;
+pub const GLFW_KEY_UP = c_impl.GLFW_KEY_UP;
+pub const GLFW_KEY_DOWN = c_impl.GLFW_KEY_DOWN;
+pub const GLFW_KEY_KP_ADD = c_impl.GLFW_KEY_KP_ADD;
+pub const GLFW_KEY_KP_SUBTRACT = c_impl.GLFW_KEY_KP_SUBTRACT;
 pub const GLFW_PRESS = c_impl.GLFW_PRESS;
 
 pub const GLFWwindow = c_impl.GLFWwindow;

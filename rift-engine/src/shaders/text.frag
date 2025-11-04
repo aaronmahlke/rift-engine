@@ -28,17 +28,18 @@ void main() {
     // Sample the MSDF texture (RGB channels contain signed distances)
     vec3 msd = texture(msdfAtlas, fragTexCoord).rgb;
     
-    // Calculate signed distance from the three channels
+    // Calculate signed distance using median of three channels
     float sd = median(msd.r, msd.g, msd.b);
     
-    // Convert to screen-space distance using derivatives for proper scaling
-    vec2 unitRange = push.pxRange / vec2(textureSize(msdfAtlas, 0));
-    vec2 screenTexSize = vec2(1.0) / fwidth(fragTexCoord);
-    float screenPxRange = max(0.5 * dot(unitRange, screenTexSize), 1.0);
-    float screenPxDistance = screenPxRange * (sd - 0.5);
+    // Convert to screen-space distance
+    float screenPxDistance = push.pxRange * (sd - 0.5);
     
-    // Calculate opacity with smooth antialiasing
-    float opacity = clamp(screenPxDistance + 0.5, 0.0, 1.0);
+    // Calculate edge width based on how fast the distance changes across the screen
+    // This ensures smooth anti-aliasing at any zoom level
+    float edgeWidth = 0.7 * fwidth(screenPxDistance);
+    
+    // Smooth anti-aliasing using derivatives
+    float opacity = smoothstep(-edgeWidth, edgeWidth, screenPxDistance);
     
     // Apply text color with calculated opacity
     outColor = vec4(push.color.rgb, push.color.a * opacity);

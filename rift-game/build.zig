@@ -60,6 +60,7 @@ pub fn build(b: *std.Build) void {
     const text_runtime = createExample(b, "text_runtime", "examples/text_runtime.zig", target, optimize, engine_mod);
     const text_debug = createExample(b, "text_debug", "examples/text_debug.zig", target, optimize, engine_mod);
     const glyph_test = createExample(b, "glyph_test", "examples/glyph_test.zig", target, optimize, engine_mod);
+    const text_zoom = createExample(b, "text_zoom", "examples/text_zoom.zig", target, optimize, engine_mod);
 
     // Install examples
     const install_basic_shapes = b.addInstallArtifact(basic_shapes, .{});
@@ -68,6 +69,7 @@ pub fn build(b: *std.Build) void {
     const install_text_runtime = b.addInstallArtifact(text_runtime, .{});
     const install_text_debug = b.addInstallArtifact(text_debug, .{});
     const install_glyph_test = b.addInstallArtifact(glyph_test, .{});
+    const install_text_zoom = b.addInstallArtifact(text_zoom, .{});
 
     // Default install step installs all examples
     // Shaders are already compiled by engine's build and embedded via @embedFile
@@ -77,6 +79,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_text_runtime.step);
     b.getInstallStep().dependOn(&install_text_debug.step);
     b.getInstallStep().dependOn(&install_glyph_test.step);
+    b.getInstallStep().dependOn(&install_text_zoom.step);
 
     // Run steps for each example
     const run_basic_shapes = b.addRunArtifact(basic_shapes);

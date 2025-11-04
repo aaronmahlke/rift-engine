@@ -1,6 +1,11 @@
 const std = @import("std");
 const ttf_parser = @import("ttf_parser.zig");
 
+/// Calculate median of three values
+fn median(a: f32, b: f32, c: f32) f32 {
+    return @max(@min(a, b), @min(@max(a, b), c));
+}
+
 /// Returns +1 for positive/zero, -1 for negative (never returns 0)
 /// This is critical for MSDF sign calculations
 fn nonZeroSign(n: f32) f32 {
@@ -132,7 +137,7 @@ pub const MSDFGenerator = struct {
     /// Check if a point is inside the shape using winding number test
     /// Shoots a ray to the right and counts crossings
     /// Handles both line segments and quadratic Bezier curves
-    fn isInside(outline: ttf_parser.GlyphOutline, px: f32, py: f32, scale: f32) bool {
+    pub fn isInside(outline: ttf_parser.GlyphOutline, px: f32, py: f32, scale: f32) bool {
         var winding: i32 = 0;
 
         for (outline.contours) |contour| {
@@ -220,17 +225,10 @@ pub const MSDFGenerator = struct {
         py: f32,
         scale: f32,
     ) !MSDFValue {
-        // First, determine if point is inside or outside using winding test
-        const is_inside = isInside(outline, px, py, scale);
-
         // Track closest UNSIGNED distance per color channel
-        // We'll apply the global sign based on winding test
         var min_dist_r: f32 = std.math.floatMax(f32);
         var min_dist_g: f32 = std.math.floatMax(f32);
         var min_dist_b: f32 = std.math.floatMax(f32);
-        var found_r = false;
-        var found_g = false;
-        var found_b = false;
 
         for (outline.contours) |contour| {
             if (contour.points.len == 0) continue;
@@ -247,7 +245,7 @@ pub const MSDFGenerator = struct {
                 // Check if this is a line or a quadratic Bezier curve
                 const is_curve = !p1.on_curve and i + 1 < contour.points.len;
 
-                // Calculate signed distance for this edge
+                // Calculate distance for this edge
                 const result = if (is_curve) blk: {
                     // Quadratic Bezier: p0 (on) -> p1 (control) -> p2 (on)
                     const p2 = contour.points[(i + 2) % contour.points.len];
@@ -275,52 +273,190 @@ pub const MSDFGenerator = struct {
                     );
                 };
 
-                // Use UNSIGNED distance - sign will be determined by winding test
-                const abs_dist = @abs(result.distance);
+                // Use UNSIGNED distance for now
+                const dist = @abs(result.distance);
 
-                // Assign to channels based on EDGE COLOR (not angle!)
-                // An edge can belong to multiple channels
+                // Assign to channels based on EDGE COLOR
                 if (edge_color.hasRed()) {
-                    if (!found_r or abs_dist < min_dist_r) {
-                        min_dist_r = abs_dist;
-                        found_r = true;
-                    }
+                    min_dist_r = @min(min_dist_r, dist);
                 }
                 if (edge_color.hasGreen()) {
-                    if (!found_g or abs_dist < min_dist_g) {
-                        min_dist_g = abs_dist;
-                        found_g = true;
-                    }
+                    min_dist_g = @min(min_dist_g, dist);
                 }
                 if (edge_color.hasBlue()) {
-                    if (!found_b or abs_dist < min_dist_b) {
-                        min_dist_b = abs_dist;
-                        found_b = true;
-                    }
+                    min_dist_b = @min(min_dist_b, dist);
                 }
             }
         }
 
-        // If no edges found for a channel, use max distance
-        if (!found_r) min_dist_r = std.math.floatMax(f32);
-        if (!found_g) min_dist_g = std.math.floatMax(f32);
-        if (!found_b) min_dist_b = std.math.floatMax(f32);
+        // Use winding test to determine global sign (inside/outside)
+        const inside = isInside(outline, px, py, scale);
+        const sign: f32 = if (inside) 1.0 else -1.0;
 
-        // Apply global sign based on winding test
-        // Inside = positive, Outside = negative
-        const sign: f32 = if (is_inside) 1.0 else -1.0;
+        // Apply sign to all channels
         const signed_r = sign * min_dist_r;
         const signed_g = sign * min_dist_g;
         const signed_b = sign * min_dist_b;
 
-        // Normalize SIGNED distances to [0, 1] range where 0.5 is the edge
-        // Positive distance (inside) -> > 0.5, Negative distance (outside) -> < 0.5
+        // Normalize to [0, 1] range where 0.5 is the edge
         const range = self.range;
         return MSDFValue{
             .r = 0.5 + std.math.clamp(signed_r / (2.0 * range), -0.5, 0.5),
             .g = 0.5 + std.math.clamp(signed_g / (2.0 * range), -0.5, 0.5),
             .b = 0.5 + std.math.clamp(signed_b / (2.0 * range), -0.5, 0.5),
         };
+    }
+
+    /// Apply error correction to fix MSDF artifacts
+    /// Based on msdfgen's legacy error correction algorithm
+    fn errorCorrection(self: *MSDFGenerator, output: []f32) void {
+        const threshold = 1.0 / @as(f32, @floatFromInt(self.width)); // ~1 pixel threshold
+
+        // Use a simple in-place algorithm: scan and fix clashes immediately
+        // This avoids needing dynamic allocation
+
+        // First pass: detect and fix orthogonal clashes (up/down/left/right)
+        var y: u32 = 0;
+        while (y < self.height) : (y += 1) {
+            var x: u32 = 0;
+            while (x < self.width) : (x += 1) {
+                const idx = (y * self.width + x) * 3;
+                const pixel = output[idx .. idx + 3];
+
+                var has_clash = false;
+
+                // Check left neighbor
+                if (x > 0) {
+                    const left_idx = (y * self.width + (x - 1)) * 3;
+                    if (detectClash(pixel, output[left_idx .. left_idx + 3], threshold)) {
+                        has_clash = true;
+                    }
+                }
+                // Check right neighbor
+                if (x + 1 < self.width) {
+                    const right_idx = (y * self.width + (x + 1)) * 3;
+                    if (detectClash(pixel, output[right_idx .. right_idx + 3], threshold)) {
+                        has_clash = true;
+                    }
+                }
+                // Check top neighbor
+                if (y > 0) {
+                    const top_idx = ((y - 1) * self.width + x) * 3;
+                    if (detectClash(pixel, output[top_idx .. top_idx + 3], threshold)) {
+                        has_clash = true;
+                    }
+                }
+                // Check bottom neighbor
+                if (y + 1 < self.height) {
+                    const bottom_idx = ((y + 1) * self.width + x) * 3;
+                    if (detectClash(pixel, output[bottom_idx .. bottom_idx + 3], threshold)) {
+                        has_clash = true;
+                    }
+                }
+
+                // Fix clash immediately
+                if (has_clash) {
+                    const med = median(pixel[0], pixel[1], pixel[2]);
+                    output[idx] = med;
+                    output[idx + 1] = med;
+                    output[idx + 2] = med;
+                }
+            }
+        }
+
+        // Second pass: detect and fix diagonal clashes
+        y = 0;
+        while (y < self.height) : (y += 1) {
+            var x: u32 = 0;
+            while (x < self.width) : (x += 1) {
+                const idx = (y * self.width + x) * 3;
+                const pixel = output[idx .. idx + 3];
+
+                var has_clash = false;
+                const diag_threshold = threshold * 1.414; // sqrt(2) for diagonal distance
+
+                // Check diagonal neighbors
+                if (x > 0 and y > 0) {
+                    const tl_idx = ((y - 1) * self.width + (x - 1)) * 3;
+                    if (detectClash(pixel, output[tl_idx .. tl_idx + 3], diag_threshold)) {
+                        has_clash = true;
+                    }
+                }
+                if (x + 1 < self.width and y > 0) {
+                    const tr_idx = ((y - 1) * self.width + (x + 1)) * 3;
+                    if (detectClash(pixel, output[tr_idx .. tr_idx + 3], diag_threshold)) {
+                        has_clash = true;
+                    }
+                }
+                if (x > 0 and y + 1 < self.height) {
+                    const bl_idx = ((y + 1) * self.width + (x - 1)) * 3;
+                    if (detectClash(pixel, output[bl_idx .. bl_idx + 3], diag_threshold)) {
+                        has_clash = true;
+                    }
+                }
+                if (x + 1 < self.width and y + 1 < self.height) {
+                    const br_idx = ((y + 1) * self.width + (x + 1)) * 3;
+                    if (detectClash(pixel, output[br_idx .. br_idx + 3], diag_threshold)) {
+                        has_clash = true;
+                    }
+                }
+
+                // Fix clash immediately
+                if (has_clash) {
+                    const med = median(pixel[0], pixel[1], pixel[2]);
+                    output[idx] = med;
+                    output[idx + 1] = med;
+                    output[idx + 2] = med;
+                }
+            }
+        }
+    }
+
+    /// Detect if two pixels clash (have significantly different channel values)
+    fn detectClash(a: []const f32, b: []const f32, threshold: f32) bool {
+        // Sort channels by absolute difference (bubble sort for 3 elements)
+        var a0 = a[0];
+        var a1 = a[1];
+        var a2 = a[2];
+        var b0 = b[0];
+        var b1 = b[1];
+        var b2 = b[2];
+
+        // Sort so (a0,b0), (a1,b1), (a2,b2) are ordered by decreasing difference
+        if (@abs(b0 - a0) < @abs(b1 - a1)) {
+            const tmp_a = a0;
+            const tmp_b = b0;
+            a0 = a1;
+            b0 = b1;
+            a1 = tmp_a;
+            b1 = tmp_b;
+        }
+        if (@abs(b1 - a1) < @abs(b2 - a2)) {
+            const tmp_a = a1;
+            const tmp_b = b1;
+            a1 = a2;
+            b1 = b2;
+            a2 = tmp_a;
+            b2 = tmp_b;
+            if (@abs(b0 - a0) < @abs(b1 - a1)) {
+                const tmp_a2 = a0;
+                const tmp_b2 = b0;
+                a0 = a1;
+                b0 = b1;
+                a1 = tmp_a2;
+                b1 = tmp_b2;
+            }
+        }
+
+        // Clash if:
+        // 1. Second-biggest difference is >= threshold
+        // 2. Other pixel is not already equalized (all channels equal)
+        // 3. Pixel a is farther from edge (0.5) than pixel b
+        const second_diff = @abs(b1 - a1);
+        const other_equalized = (b0 == b1 and b0 == b2);
+        const a_farther = @abs(a2 - 0.5) >= @abs(b2 - 0.5);
+
+        return second_diff >= threshold and !other_equalized and a_farther;
     }
 };
 
@@ -409,8 +545,9 @@ fn signedDistanceToQuadraticBezier(
     var best_param: f32 = 0.0;
 
     // Direction at start for sign
+    // Use qa × ab (point_to_query × tangent) to match line sign convention
     if (ab_x * ab_x + ab_y * ab_y > 0.0001) {
-        const cross_a = ab_x * qa_y - ab_y * qa_x;
+        const cross_a = qa_x * ab_y - qa_y * ab_x;
         best_sign = nonZeroSign(cross_a);
     }
 
@@ -423,7 +560,7 @@ fn signedDistanceToQuadraticBezier(
         const end_dir_x = x2 - x1;
         const end_dir_y = y2 - y1;
         if (end_dir_x * end_dir_x + end_dir_y * end_dir_y > 0.0001) {
-            const cross_b = end_dir_x * qb_y - end_dir_y * qb_x;
+            const cross_b = qb_x * end_dir_y - qb_y * end_dir_x;
             best_sign = nonZeroSign(cross_b);
         }
     }
@@ -444,8 +581,8 @@ fn signedDistanceToQuadraticBezier(
                 // Tangent: B'(t) = 2*(1-t)*ab + 2*t*br = 2*(ab + t*br)
                 const tangent_x = ab_x + t * br_x;
                 const tangent_y = ab_y + t * br_y;
-                // Cross product for sign
-                const cross = tangent_x * qe_y - tangent_y * qe_x;
+                // Cross product for sign: qe × tangent (point_to_query × tangent)
+                const cross = qe_x * tangent_y - qe_y * tangent_x;
                 best_sign = nonZeroSign(cross);
             }
         }

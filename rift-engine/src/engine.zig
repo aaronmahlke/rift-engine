@@ -1,6 +1,9 @@
 const std = @import("std");
 const c = @import("c.zig");
 
+/// C bindings (for advanced use - keyboard input, etc)
+pub const c_api = c;
+
 // ECS
 pub const World = @import("ecs/world.zig").World;
 pub const Entity = @import("ecs/entity.zig").Entity;
