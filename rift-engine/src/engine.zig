@@ -68,6 +68,12 @@ pub const Engine = struct {
 
     // Timing
     start_time: i64,
+    
+    // Display
+    content_scale_x: f32,
+    content_scale_y: f32,
+    window_width: u32,
+    window_height: u32,
 
     pub fn init(allocator: std.mem.Allocator, config: EngineConfig) !*Engine {
         const engine = try allocator.create(Engine);
@@ -108,6 +114,16 @@ pub const Engine = struct {
         errdefer c.glfwDestroyWindow(window);
 
         engine.window = window;
+        engine.window_width = config.window_width;
+        engine.window_height = config.window_height;
+        
+        // Query content scale for DPI-aware rendering
+        var scale_x: f32 = 1.0;
+        var scale_y: f32 = 1.0;
+        c.glfwGetWindowContentScale(window, &scale_x, &scale_y);
+        engine.content_scale_x = scale_x;
+        engine.content_scale_y = scale_y;
+        std.log.info("Content scale: {}x{} (DPI scaling)", .{scale_x, scale_y});
 
         // Check validation layer support if enabled
         const use_validation = if (config.enable_validation) blk: {

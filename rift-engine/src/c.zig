@@ -29,6 +29,7 @@ pub const glfwGetKey = c_impl.glfwGetKey;
 pub const glfwSetWindowShouldClose = c_impl.glfwSetWindowShouldClose;
 pub const glfwGetRequiredInstanceExtensions = c_impl.glfwGetRequiredInstanceExtensions;
 pub const glfwGetFramebufferSize = c_impl.glfwGetFramebufferSize;
+pub const glfwGetWindowContentScale = c_impl.glfwGetWindowContentScale;
 pub const glfwCreateWindowSurface = c_impl.glfwCreateWindowSurface;
 
 // Vulkan types

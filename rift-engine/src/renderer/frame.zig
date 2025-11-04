@@ -149,6 +149,8 @@ pub const Frame = struct {
     }
 
     /// Draw text on screen (if text renderer is available)
+    /// Coordinates are in logical window space (e.g., 0-1920 for 1920px window)
+    /// Automatically scales to framebuffer resolution for high-DPI displays
     pub fn drawText(
         self: *Frame,
         text: []const u8,
@@ -158,12 +160,21 @@ pub const Frame = struct {
         color: [4]f32,
     ) !void {
         if (self.engine.text_renderer) |*renderer| {
+            // Convert from logical window coordinates to framebuffer coordinates
+            // On Retina: window=1920, framebuffer=3840, scale=2.0
+            const fb_scale_x = @as(f32, @floatFromInt(self.engine.swapchain.extent.width)) / @as(f32, @floatFromInt(self.engine.window_width));
+            const fb_scale_y = @as(f32, @floatFromInt(self.engine.swapchain.extent.height)) / @as(f32, @floatFromInt(self.engine.window_height));
+            
+            const fb_x = x * fb_scale_x;
+            const fb_y = y * fb_scale_y;
+            const fb_scale = scale * fb_scale_x;
+            
             try renderer.drawText(
                 self.command_buffer,
                 text,
-                x,
-                y,
-                scale,
+                fb_x,
+                fb_y,
+                fb_scale,
                 color,
                 self.engine.swapchain.extent.width,
                 self.engine.swapchain.extent.height,
