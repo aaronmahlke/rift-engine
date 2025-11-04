@@ -15,6 +15,32 @@ pub const SizeValue = union(enum) {
     }
 };
 
+/// Flexbox layout direction
+pub const FlexDirection = enum {
+    row,           // Left to right
+    row_reverse,   // Right to left
+    column,        // Top to bottom
+    column_reverse,// Bottom to top
+};
+
+/// Flexbox justify-content (main axis alignment)
+pub const JustifyContent = enum {
+    flex_start,    // Pack to start
+    flex_end,      // Pack to end
+    center,        // Center items
+    space_between, // Space between items
+    space_around,  // Space around items
+    space_evenly,  // Even space distribution
+};
+
+/// Flexbox align-items (cross axis alignment)
+pub const AlignItems = enum {
+    flex_start,    // Align to start
+    flex_end,      // Align to end
+    center,        // Center items
+    stretch,       // Stretch to fill
+};
+
 /// Style properties for UI elements
 pub const Style = struct {
     /// Width
@@ -55,6 +81,17 @@ pub const Style = struct {
     
     /// Y position (for absolute positioning, will be removed in Phase 3)
     y: f32 = 0.0,
+    
+    // Flexbox properties
+    flex_direction: FlexDirection = .column,
+    justify_content: JustifyContent = .flex_start,
+    align_items: AlignItems = .stretch,
+    gap: f32 = 0.0, // Space between flex items
+    
+    // Flex item properties
+    flex_grow: f32 = 0.0,   // How much to grow relative to siblings
+    flex_shrink: f32 = 1.0, // How much to shrink relative to siblings
+    flex_basis: SizeValue = .auto, // Initial size before growing/shrinking
     
     /// Create a default style
     pub fn init() Style {

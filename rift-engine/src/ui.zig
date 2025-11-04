@@ -13,6 +13,10 @@ pub const SizeValue = @import("ui/style.zig").SizeValue;
 // Layout
 pub const Layout = @import("ui/layout.zig").Layout;
 pub const BlockLayout = @import("ui/block_layout.zig").BlockLayout;
+pub const FlexLayout = @import("ui/flex_layout.zig").FlexLayout;
+pub const FlexDirection = @import("ui/style.zig").FlexDirection;
+pub const JustifyContent = @import("ui/style.zig").JustifyContent;
+pub const AlignItems = @import("ui/style.zig").AlignItems;
 
 // Rendering
 pub const UIRenderer = @import("ui/renderer.zig").UIRenderer;

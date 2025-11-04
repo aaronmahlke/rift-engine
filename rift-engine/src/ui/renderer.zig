@@ -4,6 +4,7 @@ const ElementType = @import("element.zig").ElementType;
 const c = @import("../c.zig");
 const TextRenderer = @import("../text/text_renderer.zig").TextRenderer;
 const BlockLayout = @import("block_layout.zig").BlockLayout;
+const FlexLayout = @import("flex_layout.zig").FlexLayout;
 const TextMeasure = @import("text_measure.zig").TextMeasure;
 
 /// Push constants for UI rectangles
@@ -27,8 +28,9 @@ pub const UIRenderer = struct {
     // Text renderer (optional, for text elements)
     text_renderer: ?*TextRenderer,
 
-    // Block layout engine
+    // Layout engines
     block_layout: BlockLayout,
+    flex_layout: FlexLayout,
 
     pub fn init(allocator: std.mem.Allocator, device: c.VkDevice, render_pass: c.VkRenderPass, text_renderer: ?*TextRenderer) !UIRenderer {
         // Create pipeline layout with push constants
@@ -66,6 +68,7 @@ pub const UIRenderer = struct {
             .pipeline_layout = pipeline_layout,
             .text_renderer = text_renderer,
             .block_layout = BlockLayout.init(text_measure),
+            .flex_layout = FlexLayout.init(text_measure),
         };
     }
 
@@ -76,10 +79,10 @@ pub const UIRenderer = struct {
 
     /// Render a UI tree starting from root
     pub fn render(self: *UIRenderer, root: *Element, command_buffer: c.VkCommandBuffer, width: u32, height: u32) !void {
-        // Layout pass - use block layout
+        // Layout pass - use Flexbox layout (default)
         const viewport_width = @as(f32, @floatFromInt(width));
         const viewport_height = @as(f32, @floatFromInt(height));
-        self.block_layout.layout(root, viewport_width, viewport_height, 0);
+        self.flex_layout.layout(root, viewport_width, viewport_height, 0, 0);
 
         // Bind pipeline
         c.vkCmdBindPipeline(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline);
