@@ -143,9 +143,8 @@ pub const FontBaker = struct {
                 }
             }
             
-            // Generate MSDF for this glyph
-            // The range should be in the same units as the distances (pixels in scaled space)
-            var generator = msdf_gen.MSDFGenerator.init(self.glyph_size, self.glyph_size, self.range);
+            // Generate MSDF for this glyph with actual dimensions
+            var generator = msdf_gen.MSDFGenerator.init(box.width, box.height, self.range);
             const msdf_data = try generator.generateMSDF(self.allocator, outline, scale);
             defer self.allocator.free(msdf_data);
             
@@ -157,10 +156,10 @@ pub const FontBaker = struct {
                 var sum_b: u32 = 0;
                 const sample_step = 4;
                 var sy: u32 = 0;
-                while (sy < self.glyph_size) : (sy += sample_step) {
+                while (sy < box.height) : (sy += sample_step) {
                     var sx: u32 = 0;
-                    while (sx < self.glyph_size) : (sx += sample_step) {
-                        const idx = (sy * self.glyph_size + sx) * 3;
+                    while (sx < box.width) : (sx += sample_step) {
+                        const idx = (sy * box.width + sx) * 3;
                         sum_r += msdf_data[idx + 0];
                         sum_g += msdf_data[idx + 1];
                         sum_b += msdf_data[idx + 2];
@@ -170,30 +169,22 @@ pub const FontBaker = struct {
                 const avg_r = @as(f32, @floatFromInt(sum_r)) / @as(f32, @floatFromInt(sample_count));
                 const avg_g = @as(f32, @floatFromInt(sum_g)) / @as(f32, @floatFromInt(sample_count));
                 const avg_b = @as(f32, @floatFromInt(sum_b)) / @as(f32, @floatFromInt(sample_count));
-                std.debug.print("First glyph '{}' (U+{X}): avg pixel values R={d:.1} G={d:.1} B={d:.1}, scale={d:.3}, glyph_size={}, range={d}\n", 
-                    .{@as(u8, @intCast(codepoint)), codepoint, avg_r, avg_g, avg_b, scale, self.glyph_size, self.range});
+                std.debug.print("First glyph '{}' (U+{X}): avg pixel values R={d:.1} G={d:.1} B={d:.1}, scale={d:.3}, size={}x{}, range={d}\n", 
+                    .{@as(u8, @intCast(codepoint)), codepoint, avg_r, avg_g, avg_b, scale, box.width, box.height, self.range});
             }
             
             // Copy MSDF data into atlas
             const r = rect.?;
             var y: u32 = 0;
-            while (y < self.glyph_size) : (y += 1) {
+            while (y < box.height) : (y += 1) {
                 const atlas_y = r.y + y;
-                const src_offset = y * self.glyph_size * 3;
+                const src_offset = y * box.width * 3;
                 const dst_offset = (atlas_y * final_width + r.x) * 3;
-                const row_size = self.glyph_size * 3;
+                const row_size = box.width * 3;
                 @memcpy(atlas_pixels[dst_offset..dst_offset + row_size], msdf_data[src_offset..src_offset + row_size]);
             }
             
-            // Compute proper glyph box and plane bounds
-            const box = computeGlyphBox(
-                outline.xmin,
-                outline.ymin,
-                outline.xmax,
-                outline.ymax,
-                scale,
-                self.range,
-            );
+            // Compute plane bounds for rendering
             const plane = computePlaneBounds(
                 outline.xmin,
                 outline.ymin,
@@ -215,8 +206,8 @@ pub const FontBaker = struct {
                 .glyph_index = glyph_idx,
                 .atlas_x = r.x,
                 .atlas_y = r.y,
-                .width = self.glyph_size,
-                .height = self.glyph_size,
+                .width = box.width,
+                .height = box.height,
                 .advance_width = outline.advance_width,
                 .left_side_bearing = outline.advance_width, // TODO: Get actual value from hmtx
                 .bounds_xmin = outline.xmin,
