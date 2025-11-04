@@ -56,6 +56,7 @@ pub fn build(b: *std.Build) void {
     const install_10k_cubes = b.addInstallArtifact(cubes_10k, .{});
 
     // Default install step installs all examples
+    // Shaders are already compiled by engine's build and embedded via @embedFile
     b.getInstallStep().dependOn(&install_basic_shapes.step);
     b.getInstallStep().dependOn(&install_10k_cubes.step);
 

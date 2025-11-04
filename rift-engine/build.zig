@@ -11,59 +11,40 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // Compile shaders
-    const shader_output_dir = b.fmt("{s}/shaders", .{b.install_prefix});
-
-    // Create shader output directory
-    const mkdir_cmd = b.addSystemCommand(&[_][]const u8{
-        "mkdir",
-        "-p",
-        shader_output_dir,
-    });
-
-    // Default shaders (simple, no instancing)
-    const vert_out = b.fmt("{s}/vert.spv", .{shader_output_dir});
+    // Compile shaders when building the engine
     const compile_vert = b.addSystemCommand(&[_][]const u8{
         "glslangValidator",
         "-V",
         "src/shaders/simple.vert",
         "-o",
-        vert_out,
+        "src/shaders/vert.spv",
     });
-    compile_vert.step.dependOn(&mkdir_cmd.step);
 
-    const frag_out = b.fmt("{s}/frag.spv", .{shader_output_dir});
     const compile_frag = b.addSystemCommand(&[_][]const u8{
         "glslangValidator",
         "-V",
         "src/shaders/simple.frag",
         "-o",
-        frag_out,
+        "src/shaders/frag.spv",
     });
-    compile_frag.step.dependOn(&mkdir_cmd.step);
 
-    // Instancing shaders (for 10k_cubes example)
-    const triangle_vert_out = b.fmt("{s}/triangle_vert.spv", .{shader_output_dir});
     const compile_triangle_vert = b.addSystemCommand(&[_][]const u8{
         "glslangValidator",
         "-V",
         "src/shaders/triangle.vert",
         "-o",
-        triangle_vert_out,
+        "src/shaders/triangle_vert.spv",
     });
-    compile_triangle_vert.step.dependOn(&mkdir_cmd.step);
 
-    const triangle_frag_out = b.fmt("{s}/triangle_frag.spv", .{shader_output_dir});
     const compile_triangle_frag = b.addSystemCommand(&[_][]const u8{
         "glslangValidator",
         "-V",
         "src/shaders/triangle.frag",
         "-o",
-        triangle_frag_out,
+        "src/shaders/triangle_frag.spv",
     });
-    compile_triangle_frag.step.dependOn(&mkdir_cmd.step);
 
-    // Install shaders
+    // Compile shaders as part of building the engine
     b.getInstallStep().dependOn(&compile_vert.step);
     b.getInstallStep().dependOn(&compile_frag.step);
     b.getInstallStep().dependOn(&compile_triangle_vert.step);

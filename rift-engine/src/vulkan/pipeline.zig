@@ -38,12 +38,16 @@ pub const Pipeline = struct {
         const render_pass = try createRenderPass(device, swapchain_format, depth_format);
         errdefer c.vkDestroyRenderPass(device, render_pass, null);
 
-        // Load shaders (compiled by build system to zig-out/shaders/)
-        const vert_shader_code = try loadShaderFile(allocator, "zig-out/shaders/vert.spv");
+        // Load shaders (embedded at compile time, need to copy to aligned buffer)
+        const vert_embedded = @embedFile("../shaders/vert.spv");
+        const vert_shader_code = try allocator.alignedAlloc(u8, @enumFromInt(2), vert_embedded.len); // 2^2 = 4 bytes
         defer allocator.free(vert_shader_code);
+        @memcpy(vert_shader_code, vert_embedded);
 
-        const frag_shader_code = try loadShaderFile(allocator, "zig-out/shaders/frag.spv");
+        const frag_embedded = @embedFile("../shaders/frag.spv");
+        const frag_shader_code = try allocator.alignedAlloc(u8, @enumFromInt(2), frag_embedded.len); // 2^2 = 4 bytes
         defer allocator.free(frag_shader_code);
+        @memcpy(frag_shader_code, frag_embedded);
 
         const vert_shader_module = try createShaderModule(device, vert_shader_code);
         defer c.vkDestroyShaderModule(device, vert_shader_module, null);
