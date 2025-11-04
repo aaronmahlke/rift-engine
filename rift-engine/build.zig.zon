@@ -1,0 +1,10 @@
+.{
+    .name = .rift_engine,
+    .version = "0.1.0",
+    .fingerprint = 0x6baf3050cea43589,
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

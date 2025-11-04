@@ -1,0 +1,323 @@
+const std = @import("std");
+const c = @import("c.zig");
+
+// ECS
+pub const World = @import("ecs/world.zig").World;
+pub const Entity = @import("ecs/entity.zig").Entity;
+pub const components = @import("ecs/components.zig");
+pub const ComponentType = components.ComponentType;
+
+// Resources
+const MeshManager = @import("resources/mesh.zig").MeshManager;
+const MaterialManager = @import("resources/material.zig").MaterialManager;
+pub const MeshHandle = @import("resources/mesh.zig").MeshHandle;
+pub const MaterialHandle = @import("resources/material.zig").MaterialHandle;
+pub const Vertex = @import("vulkan/pipeline.zig").Vertex;
+
+// Vulkan backend
+const Device = @import("vulkan/device.zig").Device;
+const Swapchain = @import("vulkan/swapchain.zig").Swapchain;
+const Pipeline = @import("vulkan/pipeline.zig").Pipeline;
+const Renderer = @import("vulkan/renderer.zig").Renderer;
+const debug = @import("vulkan/debug.zig");
+
+// Math
+pub const math = @import("math.zig");
+pub const Mat4 = math.Mat4;
+pub const Transform = components.Transform;
+
+/// Engine configuration
+pub const EngineConfig = struct {
+    window_width: u32 = 800,
+    window_height: u32 = 600,
+    window_title: [:0]const u8 = "Rift Engine",
+    enable_validation: bool = false,
+};
+
+/// Frame handle for rendering
+pub const Frame = @import("renderer/frame.zig").Frame;
+
+/// Main engine struct
+pub const Engine = struct {
+    allocator: std.mem.Allocator,
+
+    // GLFW window
+    window: ?*c.GLFWwindow,
+
+    // Vulkan backend
+    instance: c.VkInstance,
+    debug_messenger: ?c.VkDebugUtilsMessengerEXT,
+    surface: c.VkSurfaceKHR,
+    device: Device,
+    swapchain: Swapchain,
+    pipeline: Pipeline,
+    renderer: Renderer,
+
+    // Resource managers
+    mesh_manager: MeshManager,
+    material_manager: MaterialManager,
+
+    // Timing
+    start_time: i64,
+
+    pub fn init(allocator: std.mem.Allocator, config: EngineConfig) !*Engine {
+        const engine = try allocator.create(Engine);
+        errdefer allocator.destroy(engine);
+
+        engine.allocator = allocator;
+        engine.start_time = std.time.milliTimestamp();
+
+        // Initialize GLFW
+        _ = c.glfwSetErrorCallback(errorCallback);
+
+        if (c.glfwInit() == c.GLFW_FALSE) {
+            std.log.err("Failed to initialize GLFW", .{});
+            return error.GLFWInitFailed;
+        }
+        errdefer c.glfwTerminate();
+
+        if (c.glfwVulkanSupported() == c.GLFW_FALSE) {
+            std.log.err("Vulkan not supported", .{});
+            return error.VulkanNotSupported;
+        }
+
+        // Create window
+        c.glfwWindowHint(c.GLFW_CLIENT_API, c.GLFW_NO_API);
+        c.glfwWindowHint(c.GLFW_RESIZABLE, c.GLFW_TRUE);
+
+        const window = c.glfwCreateWindow(
+            @intCast(config.window_width),
+            @intCast(config.window_height),
+            config.window_title.ptr,
+            null,
+            null,
+        );
+        if (window == null) {
+            std.log.err("Failed to create GLFW window", .{});
+            return error.WindowCreationFailed;
+        }
+        errdefer c.glfwDestroyWindow(window);
+
+        engine.window = window;
+
+        // Check validation layer support if enabled
+        const use_validation = if (config.enable_validation) blk: {
+            const layers_supported = try debug.checkValidationLayerSupport(allocator);
+            if (!layers_supported) {
+                std.log.warn("Validation layers requested but not available - continuing without them", .{});
+            }
+            break :blk layers_supported;
+        } else false;
+
+        // Create Vulkan instance
+        var app_info = c.VkApplicationInfo{
+            .sType = c.VK_STRUCTURE_TYPE_APPLICATION_INFO,
+            .pApplicationName = "Rift Engine App",
+            .applicationVersion = c.VK_MAKE_VERSION(1, 0, 0),
+            .pEngineName = "Rift Engine",
+            .engineVersion = c.VK_MAKE_VERSION(1, 0, 0),
+            .apiVersion = c.VK_API_VERSION_1_0,
+            .pNext = null,
+        };
+
+        var glfw_extension_count: u32 = 0;
+        const glfw_extensions = c.glfwGetRequiredInstanceExtensions(&glfw_extension_count);
+
+        if (glfw_extensions == null) {
+            std.log.err("glfwGetRequiredInstanceExtensions returned null", .{});
+            return error.VulkanInstanceCreationFailed;
+        }
+
+        std.log.info("GLFW requires {} extensions", .{glfw_extension_count});
+
+        var extensions = std.ArrayList([*:0]const u8){};
+        defer extensions.deinit(allocator);
+
+        for (0..glfw_extension_count) |i| {
+            std.log.info("Extension {}: {s}", .{ i, glfw_extensions[i] });
+            try extensions.append(allocator, glfw_extensions[i]);
+        }
+
+        if (use_validation) {
+            try extensions.append(allocator, c.VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        }
+
+        // On macOS, we need portability enumeration for MoltenVK
+        try extensions.append(allocator, "VK_KHR_portability_enumeration");
+        try extensions.append(allocator, "VK_KHR_get_physical_device_properties2");
+
+        var create_info = c.VkInstanceCreateInfo{
+            .sType = c.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+            .pApplicationInfo = &app_info,
+            .enabledExtensionCount = @intCast(extensions.items.len),
+            .ppEnabledExtensionNames = extensions.items.ptr,
+            .enabledLayerCount = 0,
+            .ppEnabledLayerNames = null,
+            .flags = 0x00000001, // VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
+            .pNext = null,
+        };
+
+        if (use_validation) {
+            create_info.enabledLayerCount = @intCast(debug.validation_layers.len);
+            create_info.ppEnabledLayerNames = &debug.validation_layers;
+        }
+
+        var instance: c.VkInstance = undefined;
+        var result = c.vkCreateInstance(&create_info, null, &instance);
+        if (result != c.VK_SUCCESS) {
+            std.log.err("Failed to create Vulkan instance. Error code: {}", .{result});
+            return error.VulkanInstanceCreationFailed;
+        }
+        errdefer c.vkDestroyInstance(instance, null);
+
+        engine.instance = instance;
+
+        // Setup debug messenger
+        engine.debug_messenger = null;
+        if (use_validation) {
+            engine.debug_messenger = try debug.setupDebugMessenger(instance);
+        }
+
+        // Create surface
+        var surface: c.VkSurfaceKHR = undefined;
+        result = c.glfwCreateWindowSurface(instance, window, null, &surface);
+        if (result != c.VK_SUCCESS) {
+            std.log.err("Failed to create window surface. Error code: {}", .{result});
+            return error.SurfaceCreationFailed;
+        }
+        errdefer c.vkDestroySurfaceKHR(instance, surface, null);
+
+        engine.surface = surface;
+
+        // Initialize device
+        engine.device = try Device.init(allocator, instance, surface);
+        errdefer engine.device.deinit();
+
+        // Initialize swapchain
+        engine.swapchain = try Swapchain.init(
+            allocator,
+            engine.device.physical_device,
+            engine.device.logical_device,
+            surface,
+            window.?,
+            engine.device.queue_indices.graphics_family.?,
+            engine.device.queue_indices.present_family.?,
+        );
+        errdefer engine.swapchain.deinit(engine.device.logical_device);
+
+        // Initialize pipeline
+        engine.pipeline = try Pipeline.init(
+            allocator,
+            engine.device.logical_device,
+            engine.device.physical_device,
+            engine.swapchain.extent,
+            engine.swapchain.format,
+            engine.swapchain.image_views,
+        );
+        errdefer engine.pipeline.deinit(engine.device.logical_device);
+
+        // Initialize renderer
+        engine.renderer = try Renderer.init(
+            allocator,
+            engine.device.logical_device,
+            engine.device.physical_device,
+            engine.device.queue_indices.graphics_family.?,
+            @intCast(engine.swapchain.images.len),
+            engine.pipeline.descriptor_set_layout,
+        );
+        errdefer engine.renderer.deinit(engine.device.logical_device);
+
+        // Initialize resource managers
+        engine.mesh_manager = MeshManager.init(allocator);
+        engine.material_manager = MaterialManager.init(allocator);
+
+        std.log.info("Rift Engine initialized successfully", .{});
+
+        return engine;
+    }
+
+    pub fn deinit(self: *Engine) void {
+        _ = c.vkDeviceWaitIdle(self.device.logical_device);
+
+        self.mesh_manager.deinit(self.device.logical_device);
+        self.material_manager.deinit();
+        self.renderer.deinit(self.device.logical_device);
+        self.pipeline.deinit(self.device.logical_device);
+        self.swapchain.deinit(self.device.logical_device);
+        self.device.deinit();
+
+        c.vkDestroySurfaceKHR(self.instance, self.surface, null);
+
+        if (self.debug_messenger) |messenger| {
+            debug.destroyDebugMessenger(self.instance, messenger);
+        }
+
+        c.vkDestroyInstance(self.instance, null);
+
+        if (self.window) |window| {
+            c.glfwDestroyWindow(window);
+        }
+        c.glfwTerminate();
+
+        self.allocator.destroy(self);
+    }
+
+    /// Check if the engine should continue running
+    pub fn isRunning(self: *Engine) bool {
+        return c.glfwWindowShouldClose(self.window) == c.GLFW_FALSE;
+    }
+
+    /// Poll events
+    pub fn pollEvents(self: *Engine) void {
+        c.glfwPollEvents();
+
+        // Handle escape key
+        if (c.glfwGetKey(self.window, c.GLFW_KEY_ESCAPE) == c.GLFW_PRESS) {
+            c.glfwSetWindowShouldClose(self.window, c.GLFW_TRUE);
+        }
+    }
+
+    /// Create a new world
+    pub fn createWorld(self: *Engine) !*World {
+        return try World.init(self.allocator);
+    }
+
+    /// Create a mesh resource
+    pub fn createMesh(
+        self: *Engine,
+        vertices: []const Vertex,
+        indices: ?[]const u16,
+    ) !MeshHandle {
+        return try self.mesh_manager.create(
+            self.device.logical_device,
+            self.device.physical_device,
+            self.renderer.command_pool,
+            self.device.graphics_queue,
+            vertices,
+            indices,
+        );
+    }
+
+    /// Create a material resource
+    pub fn createMaterial(self: *Engine, material: @import("resources/material.zig").Material) !MaterialHandle {
+        return try self.material_manager.create(material);
+    }
+
+    /// Begin a new frame
+    pub fn beginFrame(self: *Engine) !Frame {
+        const current_time = std.time.milliTimestamp();
+        const time = @as(f32, @floatFromInt(current_time - self.start_time)) / 1000.0;
+
+        return try Frame.init(self, time);
+    }
+
+    /// Get current time in seconds
+    pub fn getTime(self: *Engine) f32 {
+        const current_time = std.time.milliTimestamp();
+        return @as(f32, @floatFromInt(current_time - self.start_time)) / 1000.0;
+    }
+};
+
+fn errorCallback(error_code: c_int, description: [*c]const u8) callconv(.c) void {
+    std.log.err("GLFW Error {}: {s}", .{ error_code, description });
+}

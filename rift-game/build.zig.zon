@@ -1,0 +1,15 @@
+.{
+    .name = .rift_game,
+    .version = "0.1.0",
+    .fingerprint = 0x3701c4efe31c9433,
+    .dependencies = .{
+        .@"rift-engine" = .{
+            .path = "../rift-engine",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

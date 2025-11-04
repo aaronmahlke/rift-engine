@@ -146,3 +146,17 @@ pub const DebugMessenger = struct {
     }
 };
 
+// Helper functions for the engine
+pub fn setupDebugMessenger(instance: c.VkInstance) !c.VkDebugUtilsMessengerEXT {
+    const messenger_struct = try DebugMessenger.init(instance);
+    return messenger_struct.messenger;
+}
+
+pub fn destroyDebugMessenger(instance: c.VkInstance, messenger: c.VkDebugUtilsMessengerEXT) void {
+    const messenger_struct = DebugMessenger{
+        .messenger = messenger,
+        .instance = instance,
+    };
+    messenger_struct.deinit();
+}
+

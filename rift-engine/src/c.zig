@@ -140,6 +140,7 @@ pub const VkDescriptorBufferInfo = c_impl.VkDescriptorBufferInfo;
 pub const VkWriteDescriptorSet = c_impl.VkWriteDescriptorSet;
 
 // Vulkan constants
+pub const VK_EXT_DEBUG_UTILS_EXTENSION_NAME = c_impl.VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
 pub const VK_SUCCESS = c_impl.VK_SUCCESS;
 pub const VK_ERROR_OUT_OF_DATE_KHR = c_impl.VK_ERROR_OUT_OF_DATE_KHR;
 pub const VK_SUBOPTIMAL_KHR = c_impl.VK_SUBOPTIMAL_KHR;
