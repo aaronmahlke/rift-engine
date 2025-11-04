@@ -26,6 +26,9 @@ pub const math = @import("math.zig");
 pub const Mat4 = math.Mat4;
 pub const Transform = components.Transform;
 
+// Shapes
+pub const shapes = @import("shapes.zig");
+
 /// Engine configuration
 pub const EngineConfig = struct {
     window_width: u32 = 800,
