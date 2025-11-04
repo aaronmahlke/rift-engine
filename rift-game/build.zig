@@ -63,6 +63,7 @@ pub fn build(b: *std.Build) void {
     const text_zoom = createExample(b, "text_zoom", "examples/text_zoom.zig", target, optimize, engine_mod);
     const ui_boxes = createExample(b, "ui_boxes", "examples/ui_boxes.zig", target, optimize, engine_mod);
     const block_layout = createExample(b, "block_layout", "examples/block_layout.zig", target, optimize, engine_mod);
+    const builder_demo = createExample(b, "builder_demo", "examples/builder_demo.zig", target, optimize, engine_mod);
 
     // Install examples
     const install_basic_shapes = b.addInstallArtifact(basic_shapes, .{});
@@ -74,6 +75,7 @@ pub fn build(b: *std.Build) void {
     const install_text_zoom = b.addInstallArtifact(text_zoom, .{});
     const install_ui_boxes = b.addInstallArtifact(ui_boxes, .{});
     const install_block_layout = b.addInstallArtifact(block_layout, .{});
+    const install_builder_demo = b.addInstallArtifact(builder_demo, .{});
 
     // Default install step installs all examples
     // Shaders are already compiled by engine's build and embedded via @embedFile
@@ -86,6 +88,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_text_zoom.step);
     b.getInstallStep().dependOn(&install_ui_boxes.step);
     b.getInstallStep().dependOn(&install_block_layout.step);
+    b.getInstallStep().dependOn(&install_builder_demo.step);
 
     // Run steps for each example
     const run_basic_shapes = b.addRunArtifact(basic_shapes);
