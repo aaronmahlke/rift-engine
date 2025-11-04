@@ -1,12 +1,76 @@
 const std = @import("std");
 const ttf_parser = @import("ttf_parser.zig");
 
+/// Returns +1 for positive/zero, -1 for negative (never returns 0)
+/// This is critical for MSDF sign calculations
+fn nonZeroSign(n: f32) f32 {
+    return if (n >= 0.0) 1.0 else -1.0;
+}
+
+/// Safely normalize a vector, returning a fallback if length is too small
+fn normalizeVector(x: f32, y: f32) struct { x: f32, y: f32 } {
+    const len_sq = x * x + y * y;
+    if (len_sq < 0.0001) { // ~0.01 pixels
+        return .{ .x = 0.0, .y = 1.0 }; // Safe fallback (unit Y vector)
+    }
+    const len = @sqrt(len_sq);
+    return .{ .x = x / len, .y = y / len };
+}
+
+/// Apply pseudo-distance refinement for points near corners/endpoints
+/// This prevents artifacts at sharp corners by using perpendicular distance when appropriate
+fn distanceToPerpendicularDistance(
+    signed_dist: *f32,
+    param: f32,
+    origin_x: f32,
+    origin_y: f32,
+    p0_x: f32,
+    p0_y: f32, // Start point
+    p1_x: f32,
+    p1_y: f32, // End point
+    dir0_x: f32,
+    dir0_y: f32, // Tangent at start
+    dir1_x: f32,
+    dir1_y: f32, // Tangent at end
+) void {
+    // If param < 0: point is before segment start
+    if (param < 0.0) {
+        const dir = normalizeVector(dir0_x, dir0_y);
+        const aq_x = origin_x - p0_x;
+        const aq_y = origin_y - p0_y;
+        const ts = aq_x * dir.x + aq_y * dir.y;
+
+        if (ts < 0.0) {
+            // Point projects behind start - use perpendicular distance
+            const perp_dist = aq_x * dir.y - aq_y * dir.x; // Cross product
+            if (@abs(perp_dist) <= @abs(signed_dist.*)) {
+                signed_dist.* = perp_dist;
+            }
+        }
+    }
+    // If param > 1: point is after segment end
+    else if (param > 1.0) {
+        const dir = normalizeVector(dir1_x, dir1_y);
+        const bq_x = origin_x - p1_x;
+        const bq_y = origin_y - p1_y;
+        const ts = bq_x * dir.x + bq_y * dir.y;
+
+        if (ts > 0.0) {
+            // Point projects beyond end - use perpendicular distance
+            const perp_dist = bq_x * dir.y - bq_y * dir.x; // Cross product
+            if (@abs(perp_dist) <= @abs(signed_dist.*)) {
+                signed_dist.* = perp_dist;
+            }
+        }
+    }
+}
+
 /// MSDF generation for a single glyph
 pub const MSDFGenerator = struct {
     width: u32,
     height: u32,
-    range: f32,  // Distance range in pixels
-    
+    range: f32, // Distance range in pixels
+
     pub fn init(width: u32, height: u32, range: f32) MSDFGenerator {
         return .{
             .width = width,
@@ -14,7 +78,7 @@ pub const MSDFGenerator = struct {
             .range = range,
         };
     }
-    
+
     /// Generate MSDF bitmap for a glyph outline
     /// Returns RGB data where each channel represents pseudo-distance from a different edge
     pub fn generateMSDF(
@@ -26,18 +90,27 @@ pub const MSDFGenerator = struct {
         // Allocate output buffer (3 channels: RGB)
         const pixel_count = self.width * self.height;
         const output = try allocator.alloc(u8, pixel_count * 3);
-        
+
+        // Calculate translation to center the glyph in the texture
+        const glyph_width = (outline.xmax - outline.xmin) * scale;
+        const glyph_height = (outline.ymax - outline.ymin) * scale;
+        const texture_width = @as(f32, @floatFromInt(self.width));
+        const texture_height = @as(f32, @floatFromInt(self.height));
+        const translate_x = outline.xmin * scale - (texture_width - glyph_width) / 2.0;
+        const translate_y = outline.ymin * scale - (texture_height - glyph_height) / 2.0;
+
         // Process each pixel
         var y: u32 = 0;
         while (y < self.height) : (y += 1) {
             var x: u32 = 0;
             while (x < self.width) : (x += 1) {
-                const px = @as(f32, @floatFromInt(x)) + 0.5;
-                const py = @as(f32, @floatFromInt(y)) + 0.5;
-                
+                // Pixel position in texture space
+                const px = @as(f32, @floatFromInt(x)) + 0.5 + translate_x;
+                const py = @as(f32, @floatFromInt(y)) + 0.5 + translate_y;
+
                 // Calculate MSDF value at this pixel
                 const msdf = try self.calculateMSDFAtPoint(outline, px, py, scale);
-                
+
                 // Store in output buffer
                 const idx = (y * self.width + x) * 3;
                 output[idx + 0] = @intFromFloat(@max(0, @min(255, msdf.r * 255.0)));
@@ -45,186 +118,377 @@ pub const MSDFGenerator = struct {
                 output[idx + 2] = @intFromFloat(@max(0, @min(255, msdf.b * 255.0)));
             }
         }
-        
+
         return output;
     }
-    
+
     /// MSDF value (3 channels)
     const MSDFValue = struct {
         r: f32,
         g: f32,
         b: f32,
     };
-    
-    /// Calculate MSDF value at a specific point
-    fn calculateMSDFAtPoint(
+
+    /// Check if a point is inside the shape using winding number test
+    /// Shoots a ray to the right and counts crossings
+    /// Handles both line segments and quadratic Bezier curves
+    fn isInside(outline: ttf_parser.GlyphOutline, px: f32, py: f32, scale: f32) bool {
+        var winding: i32 = 0;
+
+        for (outline.contours) |contour| {
+            if (contour.points.len == 0) continue;
+
+            var i: usize = 0;
+            while (i < contour.points.len) : (i += 1) {
+                const p0 = contour.points[i];
+                const p1 = contour.points[(i + 1) % contour.points.len];
+
+                // Check if this is a curve
+                const is_curve = !p1.on_curve and i + 1 < contour.points.len;
+
+                if (is_curve) {
+                    // Quadratic Bezier curve: p0 (on) -> p1 (control) -> p2 (on)
+                    const p2 = contour.points[(i + 2) % contour.points.len];
+
+                    // Sample the curve to check crossings
+                    // Use 10 samples for curves
+                    var sample: u32 = 0;
+                    while (sample < 10) : (sample += 1) {
+                        const t0 = @as(f32, @floatFromInt(sample)) / 10.0;
+                        const t1 = @as(f32, @floatFromInt(sample + 1)) / 10.0;
+
+                        // Evaluate quadratic Bezier at t0 and t1
+                        const s0 = 1.0 - t0;
+                        const y0 = s0 * s0 * p0.y + 2.0 * s0 * t0 * p1.y + t0 * t0 * p2.y;
+                        const x0 = s0 * s0 * p0.x + 2.0 * s0 * t0 * p1.x + t0 * t0 * p2.x;
+
+                        const s1 = 1.0 - t1;
+                        const y1 = s1 * s1 * p0.y + 2.0 * s1 * t1 * p1.y + t1 * t1 * p2.y;
+                        const x1 = s1 * s1 * p0.x + 2.0 * s1 * t1 * p1.x + t1 * t1 * p2.x;
+
+                        const y0s = y0 * scale;
+                        const y1s = y1 * scale;
+
+                        if ((y0s <= py and y1s > py) or (y1s <= py and y0s > py)) {
+                            const x0s = x0 * scale;
+                            const x1s = x1 * scale;
+                            const t = (py - y0s) / (y1s - y0s);
+                            const x_cross = x0s + t * (x1s - x0s);
+
+                            if (x_cross > px) {
+                                if (y1s > y0s) {
+                                    winding += 1;
+                                } else {
+                                    winding -= 1;
+                                }
+                            }
+                        }
+                    }
+
+                    i += 1; // Skip control point
+                } else {
+                    // Straight line
+                    const y0 = p0.y * scale;
+                    const y1 = p1.y * scale;
+
+                    if ((y0 <= py and y1 > py) or (y1 <= py and y0 > py)) {
+                        const x0 = p0.x * scale;
+                        const x1 = p1.x * scale;
+                        const t = (py - y0) / (y1 - y0);
+                        const x_cross = x0 + t * (x1 - x0);
+
+                        if (x_cross > px) {
+                            if (y1 > y0) {
+                                winding += 1;
+                            } else {
+                                winding -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return winding != 0;
+    }
+
+    /// Calculate MSDF value at a specific point (public for error correction)
+    pub fn calculateMSDFAtPoint(
         self: *MSDFGenerator,
         outline: ttf_parser.GlyphOutline,
         px: f32,
         py: f32,
         scale: f32,
     ) !MSDFValue {
-        
-        // For each contour, find the closest edge
+        // First, determine if point is inside or outside using winding test
+        const is_inside = isInside(outline, px, py, scale);
+
+        // Track closest UNSIGNED distance per color channel
+        // We'll apply the global sign based on winding test
         var min_dist_r: f32 = std.math.floatMax(f32);
         var min_dist_g: f32 = std.math.floatMax(f32);
         var min_dist_b: f32 = std.math.floatMax(f32);
-        
+        var found_r = false;
+        var found_g = false;
+        var found_b = false;
+
         for (outline.contours) |contour| {
             if (contour.points.len == 0) continue;
-            
+
             // Iterate through edges in the contour
             var i: usize = 0;
             while (i < contour.points.len) : (i += 1) {
                 const p0 = contour.points[i];
                 const p1 = contour.points[(i + 1) % contour.points.len];
-                
+
+                // Get the edge color (assigned by edge coloring algorithm)
+                const edge_color = p0.edge_color;
+
                 // Check if this is a line or a quadratic Bezier curve
                 const is_curve = !p1.on_curve and i + 1 < contour.points.len;
-                
-                if (is_curve) {
+
+                // Calculate signed distance for this edge
+                const result = if (is_curve) blk: {
                     // Quadratic Bezier: p0 (on) -> p1 (control) -> p2 (on)
                     const p2 = contour.points[(i + 2) % contour.points.len];
-                    const dist = distanceToQuadraticBezier(
-                        px, py,
-                        p0.x * scale, p0.y * scale,
-                        p1.x * scale, p1.y * scale,
-                        p2.x * scale, p2.y * scale,
+                    const res = signedDistanceToQuadraticBezier(
+                        px,
+                        py,
+                        p0.x * scale,
+                        p0.y * scale,
+                        p1.x * scale,
+                        p1.y * scale,
+                        p2.x * scale,
+                        p2.y * scale,
                     );
-                    
-                    // Assign to different channels based on edge angle
-                    // This is a simplified approach - real MSDF uses edge coloring
-                    const angle = std.math.atan2(p2.y - p0.y, p2.x - p0.x);
-                    if (angle < -2.0944 or angle > 2.0944) { // ~120 degrees
-                        min_dist_r = @min(min_dist_r, dist);
-                    } else if (angle < 0) {
-                        min_dist_g = @min(min_dist_g, dist);
-                    } else {
-                        min_dist_b = @min(min_dist_b, dist);
-                    }
-                    
                     i += 1; // Skip the control point
-                } else {
+                    break :blk res;
+                } else blk: {
                     // Straight line
-                    const dist = distanceToLine(
-                        px, py,
-                        p0.x * scale, p0.y * scale,
-                        p1.x * scale, p1.y * scale,
+                    break :blk signedDistanceToLine(
+                        px,
+                        py,
+                        p0.x * scale,
+                        p0.y * scale,
+                        p1.x * scale,
+                        p1.y * scale,
                     );
-                    
-                    // Assign to different channels
-                    const angle = std.math.atan2(p1.y - p0.y, p1.x - p0.x);
-                    if (angle < -2.0944 or angle > 2.0944) {
-                        min_dist_r = @min(min_dist_r, dist);
-                    } else if (angle < 0) {
-                        min_dist_g = @min(min_dist_g, dist);
-                    } else {
-                        min_dist_b = @min(min_dist_b, dist);
+                };
+
+                // Use UNSIGNED distance - sign will be determined by winding test
+                const abs_dist = @abs(result.distance);
+
+                // Assign to channels based on EDGE COLOR (not angle!)
+                // An edge can belong to multiple channels
+                if (edge_color.hasRed()) {
+                    if (!found_r or abs_dist < min_dist_r) {
+                        min_dist_r = abs_dist;
+                        found_r = true;
+                    }
+                }
+                if (edge_color.hasGreen()) {
+                    if (!found_g or abs_dist < min_dist_g) {
+                        min_dist_g = abs_dist;
+                        found_g = true;
+                    }
+                }
+                if (edge_color.hasBlue()) {
+                    if (!found_b or abs_dist < min_dist_b) {
+                        min_dist_b = abs_dist;
+                        found_b = true;
                     }
                 }
             }
         }
-        
-        // Determine if point is inside or outside the shape
-        const inside = isPointInside(outline, px, py, scale);
-        const sign: f32 = if (inside) 1.0 else -1.0;
-        
-        // Normalize distances to [0, 1] range
+
+        // If no edges found for a channel, use max distance
+        if (!found_r) min_dist_r = std.math.floatMax(f32);
+        if (!found_g) min_dist_g = std.math.floatMax(f32);
+        if (!found_b) min_dist_b = std.math.floatMax(f32);
+
+        // Apply global sign based on winding test
+        // Inside = positive, Outside = negative
+        const sign: f32 = if (is_inside) 1.0 else -1.0;
+        const signed_r = sign * min_dist_r;
+        const signed_g = sign * min_dist_g;
+        const signed_b = sign * min_dist_b;
+
+        // Normalize SIGNED distances to [0, 1] range where 0.5 is the edge
+        // Positive distance (inside) -> > 0.5, Negative distance (outside) -> < 0.5
         const range = self.range;
         return MSDFValue{
-            .r = 0.5 + sign * @min(min_dist_r, range) / (2.0 * range),
-            .g = 0.5 + sign * @min(min_dist_g, range) / (2.0 * range),
-            .b = 0.5 + sign * @min(min_dist_b, range) / (2.0 * range),
+            .r = 0.5 + std.math.clamp(signed_r / (2.0 * range), -0.5, 0.5),
+            .g = 0.5 + std.math.clamp(signed_g / (2.0 * range), -0.5, 0.5),
+            .b = 0.5 + std.math.clamp(signed_b / (2.0 * range), -0.5, 0.5),
         };
     }
 };
 
-/// Calculate distance from point to line segment
-fn distanceToLine(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) f32 {
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    const len_sq = dx * dx + dy * dy;
-    
+/// Result of distance calculation with parameter
+const DistanceResult = struct {
+    distance: f32,
+    param: f32, // Parameter along the edge (0 = start, 1 = end)
+};
+
+/// Calculate SIGNED distance from point to line segment with parameter
+/// Positive = left side of the edge, Negative = right side
+fn signedDistanceToLine(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) DistanceResult {
+    const ab_x = x1 - x0;
+    const ab_y = y1 - y0;
+    const ap_x = px - x0;
+    const ap_y = py - y0;
+
+    const len_sq = ab_x * ab_x + ab_y * ab_y;
+
     if (len_sq < 0.001) {
-        // Degenerate line (point)
-        const dpx = px - x0;
-        const dpy = py - y0;
-        return @sqrt(dpx * dpx + dpy * dpy);
+        // Degenerate edge
+        return .{ .distance = @sqrt(ap_x * ap_x + ap_y * ap_y), .param = 0.0 };
     }
-    
-    // Project point onto line
-    const t = @max(0.0, @min(1.0, ((px - x0) * dx + (py - y0) * dy) / len_sq));
-    const proj_x = x0 + t * dx;
-    const proj_y = y0 + t * dy;
-    
-    const dpx = px - proj_x;
-    const dpy = py - proj_y;
-    return @sqrt(dpx * dpx + dpy * dpy);
+
+    // Parameter t along line
+    const t = (ap_x * ab_x + ap_y * ab_y) / len_sq;
+
+    // Distance depends on whether point projects onto segment
+    const dist: f32 = if (t > 0 and t < 1) blk: {
+        // Perpendicular distance
+        const len = @sqrt(len_sq);
+        break :blk @abs(ap_x * ab_y - ap_y * ab_x) / len;
+    } else blk: {
+        // Distance to nearest endpoint
+        const ep_x = if (t <= 0) x0 else x1;
+        const ep_y = if (t <= 0) y0 else y1;
+        const dx = px - ep_x;
+        const dy = py - ep_y;
+        break :blk @sqrt(dx * dx + dy * dy);
+    };
+
+    // Sign from cross product (CRITICAL: consistent orientation)
+    // Cross product: positive = LEFT of edge, negative = RIGHT of edge
+    const cross = ap_x * ab_y - ap_y * ab_x;
+    return .{ .distance = nonZeroSign(cross) * dist, .param = t };
 }
 
-/// Calculate distance from point to quadratic Bezier curve
-fn distanceToQuadraticBezier(
-    px: f32, py: f32,
-    x0: f32, y0: f32,
-    x1: f32, y1: f32,
-    x2: f32, y2: f32,
-) f32 {
-    // Sample the curve and find minimum distance
-    // For better accuracy, we could solve the cubic equation, but sampling is simpler
-    const samples = 16;
-    var min_dist: f32 = std.math.floatMax(f32);
-    
-    var i: u32 = 0;
-    while (i <= samples) : (i += 1) {
-        const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(samples));
-        
-        // Quadratic Bezier formula: B(t) = (1-t)^2*P0 + 2*(1-t)*t*P1 + t^2*P2
-        const t_inv = 1.0 - t;
-        const bx = t_inv * t_inv * x0 + 2.0 * t_inv * t * x1 + t * t * x2;
-        const by = t_inv * t_inv * y0 + 2.0 * t_inv * t * y1 + t * t * y2;
-        
-        const dx = px - bx;
-        const dy = py - by;
-        const dist = @sqrt(dx * dx + dy * dy);
-        min_dist = @min(min_dist, dist);
+/// Calculate SIGNED distance from point to quadratic Bezier curve with parameter
+/// Solves cubic equation to find exact closest point
+fn signedDistanceToQuadraticBezier(
+    px: f32,
+    py: f32,
+    x0: f32,
+    y0: f32, // Start point
+    x1: f32,
+    y1: f32, // Control point
+    x2: f32,
+    y2: f32, // End point
+) DistanceResult {
+    const equation_solver = @import("equation_solver.zig");
+
+    // Vectors relative to query point
+    const qa_x = x0 - px;
+    const qa_y = y0 - py;
+    const qb_x = x2 - px;
+    const qb_y = y2 - py;
+
+    // Bezier derivatives
+    const ab_x = x1 - x0; // First derivative coefficient
+    const ab_y = y1 - y0;
+    const br_x = (x2 - x1) - ab_x; // Second derivative coefficient
+    const br_y = (y2 - y1) - ab_y;
+
+    // Solve cubic equation: d/dt[|B(t) - P|^2] = 0
+    // Coefficients for t^3 + at^2 + bt + c = 0
+    const a = br_x * br_x + br_y * br_y;
+    const b = 3.0 * (ab_x * br_x + ab_y * br_y);
+    const c = 2.0 * (ab_x * ab_x + ab_y * ab_y) + (qa_x * br_x + qa_y * br_y);
+    const d = qa_x * ab_x + qa_y * ab_y;
+
+    const solutions = equation_solver.solveCubic(a, b, c, d);
+
+    // Start with distance to first endpoint
+    var min_distance = @sqrt(qa_x * qa_x + qa_y * qa_y);
+    var best_sign: f32 = 1.0;
+    var best_param: f32 = 0.0;
+
+    // Direction at start for sign
+    if (ab_x * ab_x + ab_y * ab_y > 0.0001) {
+        const cross_a = ab_x * qa_y - ab_y * qa_x;
+        best_sign = nonZeroSign(cross_a);
     }
-    
-    return min_dist;
+
+    // Check distance to second endpoint
+    const dist_b = @sqrt(qb_x * qb_x + qb_y * qb_y);
+    if (dist_b < min_distance) {
+        min_distance = dist_b;
+        best_param = 1.0;
+        // Direction at end
+        const end_dir_x = x2 - x1;
+        const end_dir_y = y2 - y1;
+        if (end_dir_x * end_dir_x + end_dir_y * end_dir_y > 0.0001) {
+            const cross_b = end_dir_x * qb_y - end_dir_y * qb_x;
+            best_sign = nonZeroSign(cross_b);
+        }
+    }
+
+    // Check all solutions in [0, 1]
+    for (0..solutions.count) |i| {
+        const t = solutions.solutions[i];
+        if (t > 0 and t < 1) {
+            // Point on curve: B(t) = (1-t)^2*P0 + 2*t*(1-t)*P1 + t^2*P2
+            // Equivalently: B(t) = P0 + 2*t*ab + t^2*br (relative to query)
+            const qe_x = qa_x + 2.0 * t * ab_x + t * t * br_x;
+            const qe_y = qa_y + 2.0 * t * ab_y + t * t * br_y;
+            const dist = @sqrt(qe_x * qe_x + qe_y * qe_y);
+
+            if (dist < min_distance) {
+                min_distance = dist;
+                best_param = t;
+                // Tangent: B'(t) = 2*(1-t)*ab + 2*t*br = 2*(ab + t*br)
+                const tangent_x = ab_x + t * br_x;
+                const tangent_y = ab_y + t * br_y;
+                // Cross product for sign
+                const cross = tangent_x * qe_y - tangent_y * qe_x;
+                best_sign = nonZeroSign(cross);
+            }
+        }
+    }
+
+    return .{ .distance = best_sign * min_distance, .param = best_param };
 }
 
 /// Check if a point is inside the glyph outline using ray casting
 pub fn isPointInside(outline: ttf_parser.GlyphOutline, px: f32, py: f32, scale: f32) bool {
-    var crossings: i32 = 0;
-    
+    // Use non-zero winding rule (track direction of crossings)
+    var winding: i32 = 0;
+
     for (outline.contours) |contour| {
         if (contour.points.len == 0) continue;
-        
+
         var i: usize = 0;
         while (i < contour.points.len) {
             const p0 = contour.points[i];
             const next_i = (i + 1) % contour.points.len;
             const p1 = contour.points[next_i];
-            
-            // Handle both line segments and curves
-            // For simplicity, we'll just use the on-curve points for ray casting
-            // This is approximate but works well enough
-            
+
             if (p0.on_curve and p1.on_curve) {
                 // Simple line segment
                 const y0 = p0.y * scale;
                 const y1 = p1.y * scale;
-                
+
                 // Check if horizontal ray from (px, py) crosses this edge
                 if ((y0 <= py and y1 > py) or (y1 <= py and y0 > py)) {
                     const x0 = p0.x * scale;
                     const x1 = p1.x * scale;
-                    
+
                     // Calculate x coordinate of intersection
                     const t = (py - y0) / (y1 - y0);
                     const x_intersect = x0 + t * (x1 - x0);
-                    
+
                     if (x_intersect > px) {
-                        crossings += 1;
+                        // Add 1 for upward crossing, subtract 1 for downward
+                        if (y1 > y0) {
+                            winding += 1;
+                        } else {
+                            winding -= 1;
+                        }
                     }
                 }
                 i += 1;
@@ -232,33 +496,38 @@ pub fn isPointInside(outline: ttf_parser.GlyphOutline, px: f32, py: f32, scale: 
                 // Quadratic curve: need to find the next on-curve point
                 const next_next_i = (i + 2) % contour.points.len;
                 const p2 = contour.points[next_next_i];
-                
-                // Sample the curve and count crossings
-                const samples = 8;
+
+                // Sample the curve for crossings
+                const samples = 16; // Increased for better accuracy
                 var j: u32 = 0;
                 while (j < samples) : (j += 1) {
                     const t0 = @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(samples));
                     const t1 = @as(f32, @floatFromInt(j + 1)) / @as(f32, @floatFromInt(samples));
-                    
+
                     const t0_inv = 1.0 - t0;
                     const y0 = (t0_inv * t0_inv * p0.y + 2.0 * t0_inv * t0 * p1.y + t0 * t0 * p2.y) * scale;
-                    
+
                     const t1_inv = 1.0 - t1;
                     const y1 = (t1_inv * t1_inv * p0.y + 2.0 * t1_inv * t1 * p1.y + t1 * t1 * p2.y) * scale;
-                    
+
                     if ((y0 <= py and y1 > py) or (y1 <= py and y0 > py)) {
                         const x0 = (t0_inv * t0_inv * p0.x + 2.0 * t0_inv * t0 * p1.x + t0 * t0 * p2.x) * scale;
                         const x1 = (t1_inv * t1_inv * p0.x + 2.0 * t1_inv * t1 * p1.x + t1 * t1 * p2.x) * scale;
-                        
+
                         const t = (py - y0) / (y1 - y0);
                         const x_intersect = x0 + t * (x1 - x0);
-                        
+
                         if (x_intersect > px) {
-                            crossings += 1;
+                            // Add/subtract based on direction
+                            if (y1 > y0) {
+                                winding += 1;
+                            } else {
+                                winding -= 1;
+                            }
                         }
                     }
                 }
-                
+
                 i += 2; // Skip control point
             } else {
                 // Shouldn't happen in well-formed fonts
@@ -266,8 +535,7 @@ pub fn isPointInside(outline: ttf_parser.GlyphOutline, px: f32, py: f32, scale: 
             }
         }
     }
-    
-    // Odd number of crossings means inside
-    return (@mod(crossings, 2)) == 1;
-}
 
+    // Non-zero winding number means inside
+    return winding != 0;
+}

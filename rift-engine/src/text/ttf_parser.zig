@@ -3,11 +3,36 @@ const std = @import("std");
 /// TTF/OTF font parser
 /// Extracts glyph outlines and metrics from TrueType font files
 
+/// Edge color for MSDF generation
+pub const EdgeColor = enum(u8) {
+    BLACK = 0,
+    RED = 1,
+    GREEN = 2,
+    YELLOW = 3,    // RED | GREEN
+    BLUE = 4,
+    MAGENTA = 5,   // RED | BLUE
+    CYAN = 6,      // GREEN | BLUE
+    WHITE = 7,     // RED | GREEN | BLUE
+    
+    pub fn hasRed(self: EdgeColor) bool {
+        return @intFromEnum(self) & @intFromEnum(EdgeColor.RED) != 0;
+    }
+    
+    pub fn hasGreen(self: EdgeColor) bool {
+        return @intFromEnum(self) & @intFromEnum(EdgeColor.GREEN) != 0;
+    }
+    
+    pub fn hasBlue(self: EdgeColor) bool {
+        return @intFromEnum(self) & @intFromEnum(EdgeColor.BLUE) != 0;
+    }
+};
+
 /// Point in a glyph outline
 pub const Point = struct {
     x: f32,
     y: f32,
     on_curve: bool, // true = on curve, false = control point
+    edge_color: EdgeColor = EdgeColor.WHITE, // Color assignment for MSDF
 };
 
 /// Contour is a closed path of points
@@ -436,7 +461,7 @@ pub const TTFParser = struct {
             y_coords[i] = y;
         }
         
-        // Build contours
+        // Build contours with inferred on-curve points
         var contours = try self.allocator.alloc(Contour, num_contours);
         var start_idx: u16 = 0;
         i = 0;
@@ -444,15 +469,52 @@ pub const TTFParser = struct {
             const end_idx = end_pts[i] + 1;
             const contour_point_count = end_idx - start_idx;
             
-            var points = try self.allocator.alloc(Point, contour_point_count);
+            // First pass: count how many points we'll need (including inferred)
+            var total_points: usize = 0;
             var j: u16 = 0;
             while (j < contour_point_count) : (j += 1) {
                 const idx = start_idx + j;
-                points[j] = Point{
+                const next_idx = start_idx + ((j + 1) % contour_point_count);
+                const is_on_curve = (flags[idx] & 0x01) != 0;
+                const next_is_on_curve = (flags[next_idx] & 0x01) != 0;
+                
+                total_points += 1; // Current point
+                
+                // If two consecutive off-curve points, we need to infer an on-curve point between them
+                if (!is_on_curve and !next_is_on_curve) {
+                    total_points += 1; // Inferred on-curve point
+                }
+            }
+            
+            // Second pass: build points array with inferred points
+            var points = try self.allocator.alloc(Point, total_points);
+            var out_idx: usize = 0;
+            j = 0;
+            while (j < contour_point_count) : (j += 1) {
+                const idx = start_idx + j;
+                const next_idx = start_idx + ((j + 1) % contour_point_count);
+                const is_on_curve = (flags[idx] & 0x01) != 0;
+                const next_is_on_curve = (flags[next_idx] & 0x01) != 0;
+                
+                // Add current point
+                points[out_idx] = Point{
                     .x = @floatFromInt(x_coords[idx]),
                     .y = @floatFromInt(y_coords[idx]),
-                    .on_curve = (flags[idx] & 0x01) != 0,
+                    .on_curve = is_on_curve,
                 };
+                out_idx += 1;
+                
+                // If two consecutive off-curve points, infer an on-curve point at their midpoint
+                if (!is_on_curve and !next_is_on_curve) {
+                    const mid_x = (@as(f32, @floatFromInt(x_coords[idx])) + @as(f32, @floatFromInt(x_coords[next_idx]))) / 2.0;
+                    const mid_y = (@as(f32, @floatFromInt(y_coords[idx])) + @as(f32, @floatFromInt(y_coords[next_idx]))) / 2.0;
+                    points[out_idx] = Point{
+                        .x = mid_x,
+                        .y = mid_y,
+                        .on_curve = true, // Inferred points are on-curve
+                    };
+                    out_idx += 1;
+                }
             }
             
             contours[i] = Contour{ .points = points };

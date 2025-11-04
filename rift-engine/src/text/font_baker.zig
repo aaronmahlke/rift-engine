@@ -84,27 +84,95 @@ pub const FontBaker = struct {
                     .bounds_ymin = 0,
                     .bounds_xmax = 0,
                     .bounds_ymax = 0,
+                    .plane_left = 0,
+                    .plane_bottom = 0,
+                    .plane_right = 0,
+                    .plane_top = 0,
                 });
                 continue;
             }
             
-            // Pack into atlas
-            const rect = try packer.pack(self.glyph_size, self.glyph_size);
+            // Calculate scale and actual size needed for this glyph
+            const glyph_width = outline.xmax - outline.xmin;
+            const glyph_height = outline.ymax - outline.ymin;
+            
+            // Calculate how much space we need in the atlas (including range padding)
+            const scale_x = @as(f32, @floatFromInt(self.glyph_size)) / glyph_width;
+            const scale_y = @as(f32, @floatFromInt(self.glyph_size)) / glyph_height;
+            const base_scale = @min(scale_x, scale_y) * 0.8; // Leave padding
+            
+            // Compute actual pixel dimensions for this glyph
+            const box = computeGlyphBox(
+                outline.xmin,
+                outline.ymin,
+                outline.xmax,
+                outline.ymax,
+                base_scale,
+                self.range,
+            );
+            
+            // Pack with actual size needed
+            const rect = try packer.pack(box.width, box.height);
             if (rect == null) {
                 return error.AtlasFull;
             }
             
-            // Calculate scale to fit glyph into allocated space
-            const glyph_width = outline.xmax - outline.xmin;
-            const glyph_height = outline.ymax - outline.ymin;
-            const scale_x = @as(f32, @floatFromInt(self.glyph_size)) / glyph_width;
-            const scale_y = @as(f32, @floatFromInt(self.glyph_size)) / glyph_height;
-            const scale = @min(scale_x, scale_y) * 0.8; // Leave padding
+            const scale = box.scale;
+            
+            // Apply edge coloring for MSDF
+            const edge_coloring = @import("edge_coloring.zig");
+            try edge_coloring.edgeColoringSimple(self.allocator, &outline, 3.0, 0); // 3.0 radians (~172 degrees), seed=0
+            
+            // Debug: Check edge coloring for first glyph
+            if (glyph_metadata.items.len == 0) {
+                std.debug.print("Edge coloring for first glyph (U+{X}):\n", .{codepoint});
+                for (outline.contours, 0..) |contour, ci| {
+                    var color_counts = [_]u32{0} ** 8;
+                    for (contour.points) |point| {
+                        color_counts[@intFromEnum(point.edge_color)] += 1;
+                    }
+                    std.debug.print("  Contour {}: {} points, colors: R={} G={} B={} C={} M={} Y={} W={}\n", 
+                        .{ci, contour.points.len, 
+                          color_counts[@intFromEnum(ttf_parser.EdgeColor.RED)],
+                          color_counts[@intFromEnum(ttf_parser.EdgeColor.GREEN)],
+                          color_counts[@intFromEnum(ttf_parser.EdgeColor.BLUE)],
+                          color_counts[@intFromEnum(ttf_parser.EdgeColor.CYAN)],
+                          color_counts[@intFromEnum(ttf_parser.EdgeColor.MAGENTA)],
+                          color_counts[@intFromEnum(ttf_parser.EdgeColor.YELLOW)],
+                          color_counts[@intFromEnum(ttf_parser.EdgeColor.WHITE)]});
+                }
+            }
             
             // Generate MSDF for this glyph
+            // The range should be in the same units as the distances (pixels in scaled space)
             var generator = msdf_gen.MSDFGenerator.init(self.glyph_size, self.glyph_size, self.range);
             const msdf_data = try generator.generateMSDF(self.allocator, outline, scale);
             defer self.allocator.free(msdf_data);
+            
+            // Debug: Check pixel values for first glyph
+            if (glyph_metadata.items.len == 0) {
+                var sample_count: u32 = 0;
+                var sum_r: u32 = 0;
+                var sum_g: u32 = 0;
+                var sum_b: u32 = 0;
+                const sample_step = 4;
+                var sy: u32 = 0;
+                while (sy < self.glyph_size) : (sy += sample_step) {
+                    var sx: u32 = 0;
+                    while (sx < self.glyph_size) : (sx += sample_step) {
+                        const idx = (sy * self.glyph_size + sx) * 3;
+                        sum_r += msdf_data[idx + 0];
+                        sum_g += msdf_data[idx + 1];
+                        sum_b += msdf_data[idx + 2];
+                        sample_count += 1;
+                    }
+                }
+                const avg_r = @as(f32, @floatFromInt(sum_r)) / @as(f32, @floatFromInt(sample_count));
+                const avg_g = @as(f32, @floatFromInt(sum_g)) / @as(f32, @floatFromInt(sample_count));
+                const avg_b = @as(f32, @floatFromInt(sum_b)) / @as(f32, @floatFromInt(sample_count));
+                std.debug.print("First glyph '{}' (U+{X}): avg pixel values R={d:.1} G={d:.1} B={d:.1}, scale={d:.3}, glyph_size={}, range={d}\n", 
+                    .{@as(u8, @intCast(codepoint)), codepoint, avg_r, avg_g, avg_b, scale, self.glyph_size, self.range});
+            }
             
             // Copy MSDF data into atlas
             const r = rect.?;
@@ -115,6 +183,30 @@ pub const FontBaker = struct {
                 const dst_offset = (atlas_y * final_width + r.x) * 3;
                 const row_size = self.glyph_size * 3;
                 @memcpy(atlas_pixels[dst_offset..dst_offset + row_size], msdf_data[src_offset..src_offset + row_size]);
+            }
+            
+            // Compute proper glyph box and plane bounds
+            const box = computeGlyphBox(
+                outline.xmin,
+                outline.ymin,
+                outline.xmax,
+                outline.ymax,
+                scale,
+                self.range,
+            );
+            const plane = computePlaneBounds(
+                outline.xmin,
+                outline.ymin,
+                outline.xmax,
+                outline.ymax,
+            );
+            
+            // Debug: Print box info for first glyph
+            if (glyph_metadata.items.len == 0) {
+                std.debug.print("Box for first glyph: translate=({d:.3},{d:.3}) size=({},{})\n", 
+                    .{box.translate_x, box.translate_y, box.width, box.height});
+                std.debug.print("Plane bounds: l={d:.3} b={d:.3} r={d:.3} t={d:.3}\n",
+                    .{plane.left, plane.bottom, plane.right, plane.top});
             }
             
             // Store metadata
@@ -131,6 +223,10 @@ pub const FontBaker = struct {
                 .bounds_ymin = outline.ymin,
                 .bounds_xmax = outline.xmax,
                 .bounds_ymax = outline.ymax,
+                .plane_left = plane.left,
+                .plane_bottom = plane.bottom,
+                .plane_right = plane.right,
+                .plane_top = plane.top,
             });
         }
         
@@ -147,6 +243,69 @@ pub const FontBaker = struct {
     }
 };
 
+/// Glyph box transform information
+pub const GlyphBox = struct {
+    scale: f32,
+    translate_x: f32,
+    translate_y: f32,
+    width: u32,
+    height: u32,
+};
+
+/// Compute proper glyph box with translate offsets (matching msdf-atlas-gen behavior)
+fn computeGlyphBox(
+    xmin: f32,
+    ymin: f32,
+    xmax: f32,
+    ymax: f32,
+    scale: f32,
+    range: f32,
+) GlyphBox {
+    // Expand bounds by range (distance field extends beyond edges)
+    const l = xmin - range;
+    const b = ymin - range;
+    const r = xmax + range;
+    const t = ymax + range;
+    
+    // Pixel-align Y-axis for baseline alignment
+    const sb = @floor(scale * b - 0.5);
+    const st = @ceil(scale * t + 0.5);
+    const box_height = @as(u32, @intFromFloat(st - sb));
+    const translate_y = -sb / scale;
+    
+    // Pixel-align X-axis  
+    const sl = @floor(scale * l - 0.5);
+    const sr = @ceil(scale * r + 0.5);
+    const box_width = @as(u32, @intFromFloat(sr - sl));
+    const translate_x = -sl / scale;
+    
+    return .{
+        .scale = scale,
+        .translate_x = translate_x,
+        .translate_y = translate_y,
+        .width = box_width,
+        .height = box_height,
+    };
+}
+
+/// Compute plane bounds from original font bounds (for rendering)
+/// These are in font units and will be scaled when rendering
+fn computePlaneBounds(
+    xmin: f32,
+    ymin: f32,
+    xmax: f32,
+    ymax: f32,
+) struct { left: f32, bottom: f32, right: f32, top: f32 } {
+    // Plane bounds are simply the glyph's bounding box in font units
+    // The renderer will scale these appropriately
+    return .{
+        .left = xmin,
+        .bottom = ymin,
+        .right = xmax,
+        .top = ymax,
+    };
+}
+
 /// Metadata for a single glyph in the atlas
 pub const GlyphMetadata = struct {
     codepoint: u32,
@@ -157,10 +316,18 @@ pub const GlyphMetadata = struct {
     height: u32,
     advance_width: f32,
     left_side_bearing: f32,
+    
+    // Raw bounds from font (for reference)
     bounds_xmin: f32,
     bounds_ymin: f32,
     bounds_xmax: f32,
     bounds_ymax: f32,
+    
+    // Plane bounds (for rendering, relative to baseline)
+    plane_left: f32,
+    plane_bottom: f32,
+    plane_right: f32,
+    plane_top: f32,
 };
 
 /// Result of baking a font

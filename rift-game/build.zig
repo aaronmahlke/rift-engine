@@ -58,12 +58,16 @@ pub fn build(b: *std.Build) void {
     const cubes_10k = createExample(b, "10k_cubes", "examples/10k_cubes.zig", target, optimize, engine_mod);
     const text_demo = createExample(b, "text_demo", "examples/text_demo.zig", target, optimize, engine_mod);
     const text_runtime = createExample(b, "text_runtime", "examples/text_runtime.zig", target, optimize, engine_mod);
+    const text_debug = createExample(b, "text_debug", "examples/text_debug.zig", target, optimize, engine_mod);
+    const glyph_test = createExample(b, "glyph_test", "examples/glyph_test.zig", target, optimize, engine_mod);
 
     // Install examples
     const install_basic_shapes = b.addInstallArtifact(basic_shapes, .{});
     const install_10k_cubes = b.addInstallArtifact(cubes_10k, .{});
     const install_text_demo = b.addInstallArtifact(text_demo, .{});
     const install_text_runtime = b.addInstallArtifact(text_runtime, .{});
+    const install_text_debug = b.addInstallArtifact(text_debug, .{});
+    const install_glyph_test = b.addInstallArtifact(glyph_test, .{});
 
     // Default install step installs all examples
     // Shaders are already compiled by engine's build and embedded via @embedFile
@@ -71,6 +75,8 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_10k_cubes.step);
     b.getInstallStep().dependOn(&install_text_demo.step);
     b.getInstallStep().dependOn(&install_text_runtime.step);
+    b.getInstallStep().dependOn(&install_text_debug.step);
+    b.getInstallStep().dependOn(&install_glyph_test.step);
 
     // Run steps for each example
     const run_basic_shapes = b.addRunArtifact(basic_shapes);
@@ -92,6 +98,11 @@ pub fn build(b: *std.Build) void {
     run_text_runtime.step.dependOn(&install_text_runtime.step);
     const run_text_runtime_step = b.step("run-text-runtime", "Run the runtime MSDF text demo");
     run_text_runtime_step.dependOn(&run_text_runtime.step);
+
+    const run_text_debug = b.addRunArtifact(text_debug);
+    run_text_debug.step.dependOn(&install_text_debug.step);
+    const run_text_debug_step = b.step("run-text-debug", "Run the text debug example");
+    run_text_debug_step.dependOn(&run_text_debug.step);
 
     // Default "run" command runs basic shapes
     const run_step = b.step("run", "Run the basic shapes example (default)");

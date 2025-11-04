@@ -32,7 +32,7 @@ pub const Frame = struct {
             engine.pipeline.framebuffers[image_index],
             engine.swapchain.extent,
         );
-        
+
         // Begin text batching for this frame
         if (engine.text_renderer) |*tr| {
             tr.beginFrame();
@@ -87,7 +87,7 @@ pub const Frame = struct {
     /// End the frame (call this in defer after beginFrame)
     pub fn end(self: *Frame) void {
         if (!self.frame_started) return;
-        
+
         // Flush all batched text
         if (self.engine.text_renderer) |*tr| {
             tr.flush(

@@ -4,8 +4,8 @@ const font_baker = @import("font_baker.zig");
 /// Font cache configuration
 pub const FontCacheConfig = struct {
     cache_dir: []const u8 = ".font_cache",
-    default_glyph_size: u32 = 64,
-    default_range: f32 = 4.0,
+    default_glyph_size: u32 = 128,  // Increased from 64 for smoother curves
+    default_range: f32 = 2.0,  // Distance field range in pixels (matching msdf-atlas-gen default)
     default_charset: []const u8 = 
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
 };
@@ -161,6 +161,24 @@ pub const FontCache = struct {
             offset += 4;
             glyph.bounds_ymax = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
             offset += 4;
+            
+            // Read plane bounds (if available in cache)
+            if (offset + 16 <= meta_data.len) {
+                glyph.plane_left = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+                offset += 4;
+                glyph.plane_bottom = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+                offset += 4;
+                glyph.plane_right = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+                offset += 4;
+                glyph.plane_top = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+                offset += 4;
+            } else {
+                // Old cache format without plane bounds - compute from bounds (approximate)
+                glyph.plane_left = glyph.bounds_xmin;
+                glyph.plane_bottom = glyph.bounds_ymin;
+                glyph.plane_right = glyph.bounds_xmax;
+                glyph.plane_top = glyph.bounds_ymax;
+            }
         }
         
         // Read atlas pixels
@@ -185,6 +203,21 @@ pub const FontCache = struct {
             .descent = descent,
             .allocator = self.allocator,
         };
+    }
+    
+    /// Save a grayscale image as PPM
+    fn saveGrayscalePPM(path: []const u8, data: []const u8, width: u32, height: u32) !void {
+        const header = try std.fmt.allocPrint(std.heap.page_allocator, "P5\n{d} {d}\n255\n", .{width, height});
+        defer std.heap.page_allocator.free(header);
+        
+        const total = header.len + data.len;
+        const buffer = try std.heap.page_allocator.alloc(u8, total);
+        defer std.heap.page_allocator.free(buffer);
+        
+        @memcpy(buffer[0..header.len], header);
+        @memcpy(buffer[header.len..], data);
+        
+        try std.fs.cwd().writeFile(.{ .sub_path = path, .data = buffer });
     }
     
     /// Save font to cache
@@ -212,7 +245,9 @@ pub const FontCache = struct {
         };
         
         // Build metadata in memory first
-        const meta_size = 4 + 4 + 2 + 2 + 2 + 4 + meta.glyphs.len * (6 * 4 + 6 * 4);
+        // Header: version(4) + width(4) + height(4) + units_per_em(2) + ascent(2) + descent(2) + glyph_count(4) = 22 bytes
+        // Per glyph: 6 u32s (24) + 10 f32s (40) = 64 bytes
+        const meta_size = 4 + 4 + 4 + 2 + 2 + 2 + 4 + meta.glyphs.len * (6 * 4 + 10 * 4);
         const meta_data = try self.allocator.alloc(u8, meta_size);
         defer self.allocator.free(meta_data);
         
@@ -257,10 +292,61 @@ pub const FontCache = struct {
             offset += 4;
             std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.bounds_ymax), .little);
             offset += 4;
+            
+            // Write plane bounds
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.plane_left), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.plane_bottom), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.plane_right), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.plane_top), .little);
+            offset += 4;
         }
         
         // Write to file
         try std.fs.cwd().writeFile(.{ .sub_path = meta_path, .data = meta_data });
+        
+        // Debug: Save atlas as PPM (simple uncompressed format)
+        {
+            const header = try std.fmt.allocPrint(self.allocator, "P6\n{d} {d}\n255\n", .{baked.atlas_width, baked.atlas_height});
+            defer self.allocator.free(header);
+            
+            const total_size = header.len + baked.atlas_pixels.len;
+            const ppm_data = try self.allocator.alloc(u8, total_size);
+            defer self.allocator.free(ppm_data);
+            
+            @memcpy(ppm_data[0..header.len], header);
+            @memcpy(ppm_data[header.len..], baked.atlas_pixels);
+            
+            try std.fs.cwd().writeFile(.{ .sub_path = ".font_cache/atlas_debug.ppm", .data = ppm_data });
+            
+            std.debug.print("Debug: Saved atlas to .font_cache/atlas_debug.ppm ({d}x{d})\n", .{baked.atlas_width, baked.atlas_height});
+        }
+        
+        // Debug: Save individual RGB channels
+        {
+            const r_channel = try self.allocator.alloc(u8, baked.atlas_width * baked.atlas_height);
+            defer self.allocator.free(r_channel);
+            const g_channel = try self.allocator.alloc(u8, baked.atlas_width * baked.atlas_height);
+            defer self.allocator.free(g_channel);
+            const b_channel = try self.allocator.alloc(u8, baked.atlas_width * baked.atlas_height);
+            defer self.allocator.free(b_channel);
+            
+            var i: usize = 0;
+            while (i < baked.atlas_width * baked.atlas_height) : (i += 1) {
+                r_channel[i] = baked.atlas_pixels[i * 3 + 0];
+                g_channel[i] = baked.atlas_pixels[i * 3 + 1];
+                b_channel[i] = baked.atlas_pixels[i * 3 + 2];
+            }
+            
+            // Save as grayscale PPMs
+            try saveGrayscalePPM(".font_cache/debug_red.ppm", r_channel, baked.atlas_width, baked.atlas_height);
+            try saveGrayscalePPM(".font_cache/debug_green.ppm", g_channel, baked.atlas_width, baked.atlas_height);
+            try saveGrayscalePPM(".font_cache/debug_blue.ppm", b_channel, baked.atlas_width, baked.atlas_height);
+            
+            std.debug.print("Debug: Saved individual channels to .font_cache/debug_*.ppm\n", .{});
+        }
         
         std.debug.print("Cached font with key: {s}\n", .{cache_key});
     }

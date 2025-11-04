@@ -253,10 +253,10 @@ pub fn loadFontFromTTF(
             .atlas_y = @floatFromInt(glyph_meta.atlas_y),
             .atlas_width = @floatFromInt(glyph_meta.width),
             .atlas_height = @floatFromInt(glyph_meta.height),
-            .plane_left = glyph_meta.bounds_xmin * scale,
-            .plane_bottom = glyph_meta.bounds_ymin * scale,
-            .plane_right = glyph_meta.bounds_xmax * scale,
-            .plane_top = glyph_meta.bounds_ymax * scale,
+            .plane_left = glyph_meta.plane_left * scale,
+            .plane_bottom = glyph_meta.plane_bottom * scale,
+            .plane_right = glyph_meta.plane_right * scale,
+            .plane_top = glyph_meta.plane_top * scale,
             .advance = glyph_meta.advance_width * scale,
         };
 
@@ -287,6 +287,6 @@ pub fn loadFontFromTTF(
         .atlas_width = atlas_width_f,
         .atlas_height = atlas_height_f,
         .line_height = line_height,
-        .px_range = 4.0, // Match our MSDF generation
+        .px_range = 2.0, // Match our MSDF generation (updated to 2.0)
     };
 }
