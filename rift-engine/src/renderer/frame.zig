@@ -164,11 +164,11 @@ pub const Frame = struct {
             // On Retina: window=1920, framebuffer=3840, scale=2.0
             const fb_scale_x = @as(f32, @floatFromInt(self.engine.swapchain.extent.width)) / @as(f32, @floatFromInt(self.engine.window_width));
             const fb_scale_y = @as(f32, @floatFromInt(self.engine.swapchain.extent.height)) / @as(f32, @floatFromInt(self.engine.window_height));
-            
+
             const fb_x = x * fb_scale_x;
             const fb_y = y * fb_scale_y;
             const fb_scale = scale * fb_scale_x;
-            
+
             try renderer.drawText(
                 self.command_buffer,
                 text,
