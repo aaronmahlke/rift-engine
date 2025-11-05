@@ -36,12 +36,19 @@ pub const glfwDestroyWindow = c_impl.glfwDestroyWindow;
 pub const glfwSetWindowTitle = c_impl.glfwSetWindowTitle;
 pub const glfwWindowShouldClose = c_impl.glfwWindowShouldClose;
 pub const glfwPollEvents = c_impl.glfwPollEvents;
+pub const glfwPostEmptyEvent = c_impl.glfwPostEmptyEvent;
 pub const glfwGetKey = c_impl.glfwGetKey;
 pub const glfwSetWindowShouldClose = c_impl.glfwSetWindowShouldClose;
 pub const glfwGetRequiredInstanceExtensions = c_impl.glfwGetRequiredInstanceExtensions;
 pub const glfwGetFramebufferSize = c_impl.glfwGetFramebufferSize;
 pub const glfwGetWindowContentScale = c_impl.glfwGetWindowContentScale;
 pub const glfwCreateWindowSurface = c_impl.glfwCreateWindowSurface;
+pub const glfwSetWindowUserPointer = c_impl.glfwSetWindowUserPointer;
+pub const glfwGetWindowUserPointer = c_impl.glfwGetWindowUserPointer;
+pub const glfwSetFramebufferSizeCallback = c_impl.glfwSetFramebufferSizeCallback;
+pub const glfwSetWindowRefreshCallback = c_impl.glfwSetWindowRefreshCallback;
+pub const GLFWframebuffersizefun = c_impl.GLFWframebuffersizefun;
+pub const GLFWwindowrefreshfun = c_impl.GLFWwindowrefreshfun;
 
 // Vulkan types
 pub const VkInstance = c_impl.VkInstance;

@@ -49,6 +49,56 @@ pub const EngineConfig = struct {
 /// Frame handle for rendering
 pub const Frame = @import("renderer/frame.zig").Frame;
 
+/// GLFW callback for framebuffer resize
+fn framebufferResizeCallback(window: ?*c.GLFWwindow, width: c_int, height: c_int) callconv(.c) void {
+    _ = width;
+    _ = height;
+    
+    const engine_ptr = c.glfwGetWindowUserPointer(window);
+    if (engine_ptr) |ptr| {
+        const engine: *Engine = @ptrCast(@alignCast(ptr));
+        
+        // Check throttling - don't recreate more than 60fps
+        const current_time = std.time.milliTimestamp();
+        const time_since_last = current_time - engine.last_swapchain_recreation_time;
+        
+        if (time_since_last >= 16) {
+            // Handle resize immediately (macOS blocks main loop during resize)
+            engine.handleResize() catch {
+                // If resize fails, defer to main loop
+                engine.resize_pending = true;
+                return;
+            };
+            
+            // If we have a render callback, render a frame now
+            if (engine.render_callback) |callback| {
+                callback(engine) catch {
+                    // Rendering failed, but that's ok
+                };
+            } else {
+                // No callback, just request refresh
+                c.glfwPostEmptyEvent();
+            }
+        } else {
+            // Too soon, defer to main loop
+            engine.resize_pending = true;
+        }
+    }
+}
+
+/// GLFW callback for window refresh (called when window needs redraw)
+fn windowRefreshCallback(window: ?*c.GLFWwindow) callconv(.c) void {
+    const engine_ptr = c.glfwGetWindowUserPointer(window);
+    if (engine_ptr) |ptr| {
+        const engine: *Engine = @ptrCast(@alignCast(ptr));
+        
+        // Just mark that we need to handle resize/render
+        // The actual rendering will happen in the main loop
+        engine.resize_pending = true;
+        c.glfwPostEmptyEvent();
+    }
+}
+
 /// Main engine struct
 pub const Engine = struct {
     allocator: std.mem.Allocator,
@@ -80,6 +130,14 @@ pub const Engine = struct {
     content_scale_y: f32,
     window_width: u32,
     window_height: u32,
+    
+    // Resize handling (throttled realtime resize)
+    resize_pending: bool,
+    last_swapchain_recreation_time: i64,
+    
+    // Render callback for realtime resize
+    render_callback: ?*const fn (*Engine) anyerror!void,
+    render_callback_userdata: ?*anyopaque,
 
     pub fn init(allocator: std.mem.Allocator, config: EngineConfig) !*Engine {
         const engine = try allocator.create(Engine);
@@ -122,6 +180,17 @@ pub const Engine = struct {
         engine.window = window;
         engine.window_width = config.window_width;
         engine.window_height = config.window_height;
+        
+        // Initialize resize tracking
+        engine.resize_pending = false;
+        engine.last_swapchain_recreation_time = 0;
+        engine.render_callback = null;
+        engine.render_callback_userdata = null;
+        
+        // Set up window callbacks
+        c.glfwSetWindowUserPointer(window, engine);
+        _ = c.glfwSetFramebufferSizeCallback(window, framebufferResizeCallback);
+        _ = c.glfwSetWindowRefreshCallback(window, windowRefreshCallback);
         
         // Query content scale for DPI-aware rendering
         var scale_x: f32 = 1.0;
@@ -371,6 +440,16 @@ pub const Engine = struct {
         const current_time = std.time.milliTimestamp();
         const time = @as(f32, @floatFromInt(current_time - self.start_time)) / 1000.0;
 
+        // Handle throttled realtime resize
+        if (self.resize_pending) {
+            const time_since_last_recreation = current_time - self.last_swapchain_recreation_time;
+            // Throttle to max 60fps (16ms between recreations)
+            if (time_since_last_recreation >= 16) {
+                try self.handleResize();
+                self.resize_pending = false;
+            }
+        }
+
         return try Frame.init(self, time);
     }
 
@@ -378,6 +457,46 @@ pub const Engine = struct {
     pub fn getTime(self: *Engine) f32 {
         const current_time = std.time.milliTimestamp();
         return @as(f32, @floatFromInt(current_time - self.start_time)) / 1000.0;
+    }
+    
+    /// Set render callback for realtime resize (optional)
+    /// The callback will be invoked during window resize to render frames
+    pub fn setRenderCallback(self: *Engine, callback: *const fn (*Engine) anyerror!void) void {
+        self.render_callback = callback;
+    }
+    
+    /// Handle window resize (recreate swapchain and framebuffers)
+    pub fn handleResize(self: *Engine) !void {
+        // Update window dimensions
+        var width: c_int = 0;
+        var height: c_int = 0;
+        c.glfwGetFramebufferSize(self.window, &width, &height);
+        
+        // Skip if window is minimized (width or height is 0)
+        if (width == 0 or height == 0) {
+            return;
+        }
+        
+        std.log.info("Recreating swapchain...", .{});
+        
+        try self.swapchain.recreate(
+            self.device.physical_device,
+            self.device.logical_device,
+            self.surface,
+            self.window.?,
+            self.device.queue_indices.graphics_family.?,
+            self.device.queue_indices.present_family.?,
+        );
+        
+        try self.pipeline.recreateFramebuffers(
+            self.device.logical_device,
+            self.device.physical_device,
+            self.swapchain.extent,
+            self.swapchain.image_views,
+        );
+        
+        // Update tracking
+        self.last_swapchain_recreation_time = std.time.milliTimestamp();
     }
 };
 

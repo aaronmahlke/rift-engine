@@ -2,28 +2,34 @@ const std = @import("std");
 const engine = @import("rift-engine");
 const ui = engine.ui;
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+// Context for render callback
+const RenderContext = struct {
+    allocator: std.mem.Allocator,
+    ui_renderer: *ui.UIRenderer,
+    id_gen: *ui.ElementIdGenerator,
+};
 
-    // Initialize engine
-    const eng = try engine.Engine.init(allocator, .{
-        .window_width = 1280,
-        .window_height = 720,
-        .window_title = "Flexbox Demo",
-        .enable_validation = true,
-    });
-    defer eng.deinit();
+// Render callback for realtime resize
+fn renderUI(eng: *engine.Engine) !void {
+    // Get context from engine userdata
+    const ctx_ptr = @as(?*RenderContext, @ptrCast(@alignCast(eng.render_callback_userdata)));
+    if (ctx_ptr) |ctx| {
+        var frame = try eng.beginFrame();
+        defer frame.end();
 
-    std.log.info("Flexbox Demo - powerful layout engine", .{});
+        // Rebuild UI tree
+        var builder = ui.Builder.init(ctx.allocator, ctx.id_gen);
+        const root = try buildUITree(&builder);
+        defer root.deinit();
 
-    // Create ID generator and builder
-    var id_gen = ui.ElementIdGenerator.init();
-    var builder = ui.Builder.init(allocator, &id_gen);
+        // Render UI
+        try ctx.ui_renderer.render(root, frame.command_buffer, eng.swapchain.extent.width, eng.swapchain.extent.height);
+    }
+}
 
-    // Flexbox layout demo!
-    const root = try builder.box(.{
+// Build UI tree (extracted so it can be reused)
+fn buildUITree(builder: *ui.Builder) !*ui.Element {
+    return try builder.box(.{
         .width = ui.auto(),
         .height = ui.auto(),
         .background_color = .{ 0.05, 0.05, 0.05, 1.0 },
@@ -62,7 +68,6 @@ pub fn main() !void {
                 .padding = 10,
                 .children = &.{
                     try builder.box(.{
-                        // .flex_grow = 1,
                         .width = ui.percent(0.5),
                         .background_color = .{ 0.3, 0.2, 0.4, 1.0 },
                         .padding = 15,
@@ -146,16 +151,49 @@ pub fn main() !void {
             }),
         },
     });
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const allocator = gpa.allocator();
+
+    // Initialize engine
+    const eng = try engine.Engine.init(allocator, .{
+        .window_width = 1280,
+        .window_height = 720,
+        .window_title = "Flexbox Demo",
+        .enable_validation = true,
+    });
+    defer eng.deinit();
+
+    std.log.info("Flexbox Demo - powerful layout engine", .{});
+
+    // Create ID generator and builder
+    var id_gen = ui.ElementIdGenerator.init();
+    var builder = ui.Builder.init(allocator, &id_gen);
+
+    // Build initial UI tree
+    const root = try buildUITree(&builder);
     defer root.deinit();
 
     // Debug print tree
     std.log.info("UI Tree:", .{});
     root.debugPrint(0);
 
-    // Create UI renderer (with FlexLayout)
+    // Create UI renderer
     const text_renderer_ptr = if (eng.text_renderer) |*tr| tr else null;
     var ui_renderer = try ui.UIRenderer.init(allocator, eng.device.logical_device, eng.pipeline.render_pass, text_renderer_ptr);
     defer ui_renderer.deinit();
+
+    // Set up render context for resize callback
+    var render_context = RenderContext{
+        .allocator = allocator,
+        .ui_renderer = &ui_renderer,
+        .id_gen = &id_gen,
+    };
+    eng.render_callback_userdata = &render_context;
+    eng.setRenderCallback(renderUI);
 
     // Main loop
     while (eng.isRunning()) {
