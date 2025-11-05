@@ -66,6 +66,7 @@ pub fn build(b: *std.Build) void {
     const builder_demo = createExample(b, "builder_demo", "examples/builder_demo.zig", target, optimize, engine_mod);
     const flexbox_demo = createExample(b, "flexbox_demo", "examples/flexbox_demo.zig", target, optimize, engine_mod);
     const color_test = createExample(b, "color_test", "examples/color_test.zig", target, optimize, engine_mod);
+    const event_demo = createExample(b, "event_demo", "examples/event_demo.zig", target, optimize, engine_mod);
 
     // Install examples
     const install_basic_shapes = b.addInstallArtifact(basic_shapes, .{});
@@ -80,6 +81,7 @@ pub fn build(b: *std.Build) void {
     const install_builder_demo = b.addInstallArtifact(builder_demo, .{});
     const install_flexbox_demo = b.addInstallArtifact(flexbox_demo, .{});
     const install_color_test = b.addInstallArtifact(color_test, .{});
+    const install_event_demo = b.addInstallArtifact(event_demo, .{});
 
     // Default install step installs all examples
     // Shaders are already compiled by engine's build and embedded via @embedFile
@@ -95,6 +97,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_builder_demo.step);
     b.getInstallStep().dependOn(&install_flexbox_demo.step);
     b.getInstallStep().dependOn(&install_color_test.step);
+    b.getInstallStep().dependOn(&install_event_demo.step);
 
     // Run steps for each example
     const run_basic_shapes = b.addRunArtifact(basic_shapes);
@@ -121,6 +124,11 @@ pub fn build(b: *std.Build) void {
     run_text_debug.step.dependOn(&install_text_debug.step);
     const run_text_debug_step = b.step("run-text-debug", "Run the text debug example");
     run_text_debug_step.dependOn(&run_text_debug.step);
+    
+    const run_event_demo = b.addRunArtifact(event_demo);
+    run_event_demo.step.dependOn(&install_event_demo.step);
+    const run_event_demo_step = b.step("run-event-demo", "Run the event system demo");
+    run_event_demo_step.dependOn(&run_event_demo.step);
 
     // Default "run" command runs basic shapes
     const run_step = b.step("run", "Run the basic shapes example (default)");

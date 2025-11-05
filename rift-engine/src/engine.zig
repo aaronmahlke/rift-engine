@@ -22,6 +22,8 @@ const TextRenderer = @import("text/text_renderer.zig").TextRenderer;
 
 // UI System
 pub const ui = @import("ui.zig");
+const UIRenderer = ui.UIRenderer;
+const Element = ui.Element;
 
 // Vulkan backend
 const Device = @import("vulkan/device.zig").Device;
@@ -91,6 +93,76 @@ fn windowRefreshCallback(window: ?*c.GLFWwindow) callconv(.c) void {
     }
 }
 
+/// GLFW callback for mouse button events
+fn mouseButtonCallback(window: ?*c.GLFWwindow, button: c_int, action: c_int, mods: c_int) callconv(.c) void {
+    _ = mods;
+    const engine_ptr = c.glfwGetWindowUserPointer(window);
+    if (engine_ptr) |ptr| {
+        const engine: *Engine = @ptrCast(@alignCast(ptr));
+        if (engine.ui_renderer) |renderer| {
+            if (engine.ui_root) |root| {
+                var xpos: f64 = 0;
+                var ypos: f64 = 0;
+                c.glfwGetCursorPos(window, &xpos, &ypos);
+                
+                const x = @as(f32, @floatCast(xpos));
+                const y = @as(f32, @floatCast(ypos));
+                const btn = @as(u32, @intCast(button));
+                
+                if (action == c.GLFW_PRESS) {
+                    renderer.handleMouseDown(root, x, y, btn);
+                } else if (action == c.GLFW_RELEASE) {
+                    renderer.handleMouseUp(root, x, y, btn);
+                }
+            }
+        }
+    }
+}
+
+/// GLFW callback for cursor position events
+fn cursorPosCallback(window: ?*c.GLFWwindow, xpos: f64, ypos: f64) callconv(.c) void {
+    const engine_ptr = c.glfwGetWindowUserPointer(window);
+    if (engine_ptr) |ptr| {
+        const engine: *Engine = @ptrCast(@alignCast(ptr));
+        if (engine.ui_renderer) |renderer| {
+            if (engine.ui_root) |root| {
+                const x = @as(f32, @floatCast(xpos));
+                const y = @as(f32, @floatCast(ypos));
+                renderer.handleMouseMove(root, x, y);
+            }
+        }
+    }
+}
+
+/// GLFW callback for keyboard events
+fn keyCallback(window: ?*c.GLFWwindow, key: c_int, scancode: c_int, action: c_int, mods: c_int) callconv(.c) void {
+    const engine_ptr = c.glfwGetWindowUserPointer(window);
+    if (engine_ptr) |ptr| {
+        const engine: *Engine = @ptrCast(@alignCast(ptr));
+        if (engine.ui_renderer) |renderer| {
+            const repeat = action == c.GLFW_REPEAT;
+            const mods_u32 = @as(u32, @intCast(mods));
+            
+            if (action == c.GLFW_PRESS or action == c.GLFW_REPEAT) {
+                renderer.handleKeyDown(@intCast(key), @intCast(scancode), mods_u32, repeat);
+            } else if (action == c.GLFW_RELEASE) {
+                renderer.handleKeyUp(@intCast(key), @intCast(scancode), mods_u32);
+            }
+        }
+    }
+}
+
+/// GLFW callback for character input events
+fn charCallback(window: ?*c.GLFWwindow, codepoint: c_uint) callconv(.c) void {
+    const engine_ptr = c.glfwGetWindowUserPointer(window);
+    if (engine_ptr) |ptr| {
+        const engine: *Engine = @ptrCast(@alignCast(ptr));
+        if (engine.ui_renderer) |renderer| {
+            renderer.handleCharInput(@intCast(codepoint));
+        }
+    }
+}
+
 /// Main engine struct
 pub const Engine = struct {
     allocator: std.mem.Allocator,
@@ -130,6 +202,10 @@ pub const Engine = struct {
     // Render callback for realtime resize
     render_callback: ?*const fn (*Engine) anyerror!void,
     render_callback_userdata: ?*anyopaque,
+    
+    // UI event handling (optional)
+    ui_renderer: ?*UIRenderer,
+    ui_root: ?*Element,
 
     pub fn init(allocator: std.mem.Allocator, config: EngineConfig) !*Engine {
         const engine = try allocator.create(Engine);
@@ -178,11 +254,17 @@ pub const Engine = struct {
         engine.last_swapchain_recreation_time = 0;
         engine.render_callback = null;
         engine.render_callback_userdata = null;
+        engine.ui_renderer = null;
+        engine.ui_root = null;
         
         // Set up window callbacks
         c.glfwSetWindowUserPointer(window, engine);
         _ = c.glfwSetFramebufferSizeCallback(window, framebufferResizeCallback);
         _ = c.glfwSetWindowRefreshCallback(window, windowRefreshCallback);
+        _ = c.glfwSetMouseButtonCallback(window, mouseButtonCallback);
+        _ = c.glfwSetCursorPosCallback(window, cursorPosCallback);
+        _ = c.glfwSetKeyCallback(window, keyCallback);
+        _ = c.glfwSetCharCallback(window, charCallback);
         
         // Query content scale for DPI-aware rendering
         var scale_x: f32 = 1.0;

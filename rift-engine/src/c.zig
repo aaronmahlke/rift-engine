@@ -22,7 +22,10 @@ pub const GLFW_KEY_UP = c_impl.GLFW_KEY_UP;
 pub const GLFW_KEY_DOWN = c_impl.GLFW_KEY_DOWN;
 pub const GLFW_KEY_KP_ADD = c_impl.GLFW_KEY_KP_ADD;
 pub const GLFW_KEY_KP_SUBTRACT = c_impl.GLFW_KEY_KP_SUBTRACT;
+pub const GLFW_KEY_SPACE = c_impl.GLFW_KEY_SPACE;
 pub const GLFW_PRESS = c_impl.GLFW_PRESS;
+pub const GLFW_RELEASE = c_impl.GLFW_RELEASE;
+pub const GLFW_REPEAT = c_impl.GLFW_REPEAT;
 
 pub const GLFWwindow = c_impl.GLFWwindow;
 
@@ -47,6 +50,11 @@ pub const glfwSetWindowUserPointer = c_impl.glfwSetWindowUserPointer;
 pub const glfwGetWindowUserPointer = c_impl.glfwGetWindowUserPointer;
 pub const glfwSetFramebufferSizeCallback = c_impl.glfwSetFramebufferSizeCallback;
 pub const glfwSetWindowRefreshCallback = c_impl.glfwSetWindowRefreshCallback;
+pub const glfwSetMouseButtonCallback = c_impl.glfwSetMouseButtonCallback;
+pub const glfwSetCursorPosCallback = c_impl.glfwSetCursorPosCallback;
+pub const glfwSetKeyCallback = c_impl.glfwSetKeyCallback;
+pub const glfwSetCharCallback = c_impl.glfwSetCharCallback;
+pub const glfwGetCursorPos = c_impl.glfwGetCursorPos;
 pub const GLFWframebuffersizefun = c_impl.GLFWframebuffersizefun;
 pub const GLFWwindowrefreshfun = c_impl.GLFWwindowrefreshfun;
 

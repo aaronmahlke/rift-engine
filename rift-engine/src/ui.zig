@@ -30,6 +30,22 @@ pub const px = @import("ui/builder.zig").px;
 pub const percent = @import("ui/builder.zig").percent;
 pub const auto = @import("ui/builder.zig").auto;
 
+// Event system
+pub const event = @import("ui/event.zig");
+pub const EventBase = event.EventBase;
+pub const EventPhase = event.EventPhase;
+pub const ClickEvent = event.ClickEvent;
+pub const MouseMoveEvent = event.MouseMoveEvent;
+pub const MouseEnterEvent = event.MouseEnterEvent;
+pub const MouseLeaveEvent = event.MouseLeaveEvent;
+pub const MouseDownEvent = event.MouseDownEvent;
+pub const MouseUpEvent = event.MouseUpEvent;
+pub const KeyDownEvent = event.KeyDownEvent;
+pub const KeyUpEvent = event.KeyUpEvent;
+pub const CharInputEvent = event.CharInputEvent;
+pub const FocusEvent = event.FocusEvent;
+pub const BlurEvent = event.BlurEvent;
+
 // Color system
 const color = @import("ui/color.zig");
 pub const Oklch = color.Oklch;

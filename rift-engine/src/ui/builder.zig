@@ -81,6 +81,10 @@ pub const Builder = struct {
 
         const elem = try Element.init(self.allocator, self.id_gen.generate(), style);
 
+        // Apply interaction options
+        if (opts.pointer_events) |pe| elem.pointer_events = pe;
+        if (opts.focusable) |f| elem.focusable = f;
+
         // Add children if provided
         if (opts.children) |children| {
             for (children) |child| {
@@ -172,6 +176,10 @@ pub const BoxOptions = struct {
 
     // Children elements
     children: ?[]const *Element = null,
+
+    // Interaction options
+    pointer_events: ?bool = null,
+    focusable: ?bool = null,
 };
 
 /// Options for text elements

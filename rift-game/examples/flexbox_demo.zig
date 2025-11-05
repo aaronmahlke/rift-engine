@@ -46,6 +46,7 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                 .flex_direction = .row,
                 .justify_content = .space_between,
                 .align_items = .center,
+                .border_radius = ui.radius(10),
                 .children = &.{
                     try builder.text("Flexbox Demo", .{
                         .font_size = 32,
@@ -71,6 +72,7 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                         .width = ui.percent(0.5),
                         .background_color = ui.purple(700),
                         .padding = 15,
+                        .border_radius = ui.radius(10),
                         .children = &.{
                             try builder.text("Card 1", .{
                                 .font_size = 16,
@@ -82,6 +84,12 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                         .flex_grow = 1,
                         .background_color = ui.emerald(700),
                         .padding = 15,
+                        .border_radius = .{
+                            .top_left = 5,
+                            .top_right = 0,
+                            .bottom_right = 20,
+                            .bottom_left = 10,
+                        },
                         .children = &.{
                             try builder.text("Card 2", .{
                                 .font_size = 16,
@@ -93,6 +101,7 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                         .flex_grow = 1,
                         .background_color = ui.amber(700),
                         .padding = 15,
+                        .border_radius = ui.radius(10),
                         .children = &.{
                             try builder.text("Card 3", .{
                                 .font_size = 16,
@@ -112,10 +121,12 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                 .flex_direction = .row,
                 .justify_content = .center,
                 .align_items = .center,
+                .border_radius = ui.radius(10),
                 .children = &.{
                     try builder.box(.{
                         .background_color = ui.neutral(800),
                         .padding = 20,
+                        .border_radius = ui.radius(10),
                         .children = &.{
                             try builder.text("Centered!", .{
                                 .font_size = 16,

@@ -5,6 +5,7 @@ const c = @import("../c.zig");
 const TextRenderer = @import("../text/text_renderer.zig").TextRenderer;
 const LayoutEngine = @import("layout_engine.zig").LayoutEngine;
 const TextMeasure = @import("text_measure.zig").TextMeasure;
+const event = @import("event.zig");
 
 /// Push constants for UI rectangles
 const RectPushConstants = extern struct {
@@ -34,6 +35,13 @@ pub const UIRenderer = struct {
     // Viewport dimensions for layout
     viewport_width: f32,
     viewport_height: f32,
+    
+    // Event handling state
+    hovered_element: ?*Element,
+    pressed_element: ?*Element,
+    focused_element: ?*Element,
+    last_mouse_x: f32,
+    last_mouse_y: f32,
 
     pub fn init(allocator: std.mem.Allocator, device: c.VkDevice, render_pass: c.VkRenderPass, text_renderer: ?*TextRenderer) !UIRenderer {
         // Create pipeline layout with push constants
@@ -73,6 +81,11 @@ pub const UIRenderer = struct {
             .layout_engine = LayoutEngine.init(allocator, text_measure),
             .viewport_width = 1280.0, // Default, will be updated in render()
             .viewport_height = 720.0,
+            .hovered_element = null,
+            .pressed_element = null,
+            .focused_element = null,
+            .last_mouse_x = 0.0,
+            .last_mouse_y = 0.0,
         };
     }
 
@@ -185,6 +198,246 @@ pub const UIRenderer = struct {
 
         // Draw 6 vertices (2 triangles forming a quad)
         c.vkCmdDraw(command_buffer, 6, 1, 0, 0);
+    }
+    
+    // === Event Handling ===
+    
+    /// Hit test to find the element at the given position
+    fn hitTest(root: *Element, x: f32, y: f32) ?*Element {
+        // Walk tree in reverse order (children first, back-to-front)
+        // This ensures we hit the topmost element
+        return hitTestRecursive(root, x, y);
+    }
+    
+    fn hitTestRecursive(elem: *Element, x: f32, y: f32) ?*Element {
+        // Skip if pointer events disabled
+        if (!elem.pointer_events) return null;
+        
+        // Check children first (reverse order for top-to-bottom)
+        var i = elem.children.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (hitTestRecursive(elem.children.items[i], x, y)) |hit| {
+                return hit;
+            }
+        }
+        
+        // Check this element
+        if (pointInElement(elem, x, y)) {
+            return elem;
+        }
+        
+        return null;
+    }
+    
+    /// Check if point is inside element (including border radius)
+    fn pointInElement(elem: *Element, x: f32, y: f32) bool {
+        const layout = elem.layout;
+        
+        // Basic rectangle bounds check
+        if (x < layout.x or x > layout.x + layout.width or
+            y < layout.y or y > layout.y + layout.height) {
+            return false;
+        }
+        
+        // If no border radius, we're done
+        const border_radius = elem.style.border_radius;
+        if (border_radius.top_left == 0 and border_radius.top_right == 0 and
+            border_radius.bottom_right == 0 and border_radius.bottom_left == 0) {
+            return true;
+        }
+        
+        // Check against rounded corners using SDF
+        // This matches the logic in the fragment shader
+        const rel_x = x - layout.x;
+        const rel_y = y - layout.y;
+        const w = layout.width;
+        const h = layout.height;
+        
+        // Determine which corner's radius to use
+        var radius: f32 = 0.0;
+        if (rel_x < w * 0.5 and rel_y < h * 0.5) {
+            radius = border_radius.top_left;
+        } else if (rel_x >= w * 0.5 and rel_y < h * 0.5) {
+            radius = border_radius.top_right;
+        } else if (rel_x >= w * 0.5 and rel_y >= h * 0.5) {
+            radius = border_radius.bottom_right;
+        } else {
+            radius = border_radius.bottom_left;
+        }
+        
+        // SDF for rounded box (same as shader)
+        const half_size = @Vector(2, f32){ w * 0.5, h * 0.5 };
+        const center = @Vector(2, f32){ w * 0.5, h * 0.5 };
+        const p = @Vector(2, f32){ rel_x, rel_y } - center;
+        const q = @abs(p) - half_size + @as(@Vector(2, f32), @splat(radius));
+        const d = @sqrt(@max(q[0], 0.0) * @max(q[0], 0.0) + @max(q[1], 0.0) * @max(q[1], 0.0)) + 
+                   @min(@max(q[0], q[1]), 0.0) - radius;
+        
+        return d < 0.0;
+    }
+    
+    /// Handle mouse movement
+    pub fn handleMouseMove(self: *UIRenderer, root: *Element, x: f32, y: f32) void {
+        const delta_x = x - self.last_mouse_x;
+        const delta_y = y - self.last_mouse_y;
+        self.last_mouse_x = x;
+        self.last_mouse_y = y;
+        
+        // Find element under cursor
+        const hit_elem = hitTest(root, x, y);
+        
+        // Handle hover state changes
+        if (hit_elem != self.hovered_element) {
+            // Mouse left previous element
+            if (self.hovered_element) |prev| {
+                prev.is_hovered = false;
+                var leave_event = event.MouseLeaveEvent{
+                    .base = .{ .target = prev },
+                    .x = x,
+                    .y = y,
+                };
+                prev.dispatchEvent(event.MouseLeaveEvent, &leave_event);
+            }
+            
+            // Mouse entered new element
+            if (hit_elem) |new| {
+                new.is_hovered = true;
+                var enter_event = event.MouseEnterEvent{
+                    .base = .{ .target = new },
+                    .x = x,
+                    .y = y,
+                };
+                new.dispatchEvent(event.MouseEnterEvent, &enter_event);
+            }
+            
+            self.hovered_element = hit_elem;
+        }
+        
+        // Dispatch move event on hovered element
+        if (hit_elem) |elem| {
+            var move_event = event.MouseMoveEvent{
+                .base = .{ .target = elem },
+                .x = x,
+                .y = y,
+                .delta_x = delta_x,
+                .delta_y = delta_y,
+                .buttons = 0, // TODO: track button state
+            };
+            elem.dispatchEvent(event.MouseMoveEvent, &move_event);
+        }
+    }
+    
+    /// Handle mouse button down
+    pub fn handleMouseDown(self: *UIRenderer, root: *Element, x: f32, y: f32, button: u32) void {
+        const hit_elem = hitTest(root, x, y);
+        
+        if (hit_elem) |elem| {
+            elem.is_pressed = true;
+            self.pressed_element = elem;
+            
+            // Dispatch mouse down event
+            var down_event = event.MouseDownEvent{
+                .base = .{ .target = elem },
+                .x = x,
+                .y = y,
+                .button = button,
+                .buttons = @as(u32, 1) << @intCast(button), // TODO: track all buttons
+            };
+            elem.dispatchEvent(event.MouseDownEvent, &down_event);
+            
+            // Handle focus
+            if (elem.focusable) {
+                if (self.focused_element) |prev| {
+                    if (prev != elem) {
+                        prev.is_focused = false;
+                        var blur_event = event.BlurEvent{
+                            .base = .{ .target = prev },
+                            .related_target = elem,
+                        };
+                        prev.dispatchEvent(event.BlurEvent, &blur_event);
+                    }
+                }
+                elem.is_focused = true;
+                self.focused_element = elem;
+                var focus_event = event.FocusEvent{
+                    .base = .{ .target = elem },
+                    .related_target = self.focused_element,
+                };
+                elem.dispatchEvent(event.FocusEvent, &focus_event);
+            }
+        }
+    }
+    
+    /// Handle mouse button up
+    pub fn handleMouseUp(self: *UIRenderer, root: *Element, x: f32, y: f32, button: u32) void {
+        const hit_elem = hitTest(root, x, y);
+        
+        // Dispatch mouse up event
+        if (hit_elem) |elem| {
+            var up_event = event.MouseUpEvent{
+                .base = .{ .target = elem },
+                .x = x,
+                .y = y,
+                .button = button,
+                .buttons = 0, // TODO: track remaining buttons
+            };
+            elem.dispatchEvent(event.MouseUpEvent, &up_event);
+        }
+        
+        // If this is the pressed element, dispatch click
+        if (self.pressed_element) |pressed| {
+            pressed.is_pressed = false;
+            if (hit_elem == pressed) {
+                var click_event = event.ClickEvent{
+                    .base = .{ .target = pressed },
+                    .x = x,
+                    .y = y,
+                    .button = button,
+                    .buttons = 0,
+                };
+                pressed.dispatchEvent(event.ClickEvent, &click_event);
+            }
+            self.pressed_element = null;
+        }
+    }
+    
+    /// Handle key down
+    pub fn handleKeyDown(self: *UIRenderer, key: i32, scancode: i32, mods: u32, repeat: bool) void {
+        if (self.focused_element) |elem| {
+            var key_event = event.KeyDownEvent{
+                .base = .{ .target = elem },
+                .key = key,
+                .scancode = scancode,
+                .mods = mods,
+                .repeat = repeat,
+            };
+            elem.dispatchEvent(event.KeyDownEvent, &key_event);
+        }
+    }
+    
+    /// Handle key up
+    pub fn handleKeyUp(self: *UIRenderer, key: i32, scancode: i32, mods: u32) void {
+        if (self.focused_element) |elem| {
+            var key_event = event.KeyUpEvent{
+                .base = .{ .target = elem },
+                .key = key,
+                .scancode = scancode,
+                .mods = mods,
+            };
+            elem.dispatchEvent(event.KeyUpEvent, &key_event);
+        }
+    }
+    
+    /// Handle character input
+    pub fn handleCharInput(self: *UIRenderer, codepoint: u32) void {
+        if (self.focused_element) |elem| {
+            var char_event = event.CharInputEvent{
+                .base = .{ .target = elem },
+                .codepoint = codepoint,
+            };
+            elem.dispatchEvent(event.CharInputEvent, &char_event);
+        }
     }
 };
 

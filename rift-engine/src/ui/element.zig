@@ -1,6 +1,8 @@
 const std = @import("std");
 const Style = @import("style.zig").Style;
 const Layout = @import("layout.zig").Layout;
+const event = @import("event.zig");
+const EventListenerWrapper = event.EventListenerWrapper;
 
 /// Element type
 pub const ElementType = enum {
@@ -31,6 +33,18 @@ pub const Element = struct {
 
     /// Allocator for children list
     allocator: std.mem.Allocator,
+    
+    /// Event listeners attached to this element
+    event_listeners: std.ArrayList(EventListenerWrapper),
+    
+    /// Interaction state
+    is_hovered: bool,
+    is_pressed: bool,
+    is_focused: bool,
+    
+    /// Interaction configuration
+    pointer_events: bool,
+    focusable: bool,
 
     /// Create a new box element
     pub fn init(allocator: std.mem.Allocator, id: u64, style: Style) !*Element {
@@ -44,6 +58,12 @@ pub const Element = struct {
             .layout = Layout{},
             .text_content = null,
             .allocator = allocator,
+            .event_listeners = std.ArrayList(EventListenerWrapper){},
+            .is_hovered = false,
+            .is_pressed = false,
+            .is_focused = false,
+            .pointer_events = true,
+            .focusable = false,
         };
         return elem;
     }
@@ -64,6 +84,12 @@ pub const Element = struct {
             .layout = Layout{},
             .text_content = text_copy,
             .allocator = allocator,
+            .event_listeners = std.ArrayList(EventListenerWrapper){},
+            .is_hovered = false,
+            .is_pressed = false,
+            .is_focused = false,
+            .pointer_events = true,
+            .focusable = false,
         };
         return elem;
     }
@@ -92,6 +118,9 @@ pub const Element = struct {
             child.deinit();
         }
         self.children.deinit(self.allocator);
+
+        // Free event listeners
+        self.event_listeners.deinit(self.allocator);
 
         // Free text content if present
         if (self.text_content) |text| {
@@ -143,6 +172,80 @@ pub const Element = struct {
 
         for (self.children.items) |child| {
             child.debugPrint(indent + 1);
+        }
+    }
+    
+    /// Add event listener to this element
+    pub fn addEventListener(
+        self: *Element,
+        comptime EventType: type,
+        handler: *const fn(*Element, *EventType, ?*anyopaque) void,
+        context: ?*anyopaque,
+        use_capture: bool,
+    ) !void {
+        // Create type-erased wrapper
+        const invoker = struct {
+            fn call(handler_ptr: *const anyopaque, element: *Element, event_ptr: *anyopaque, ctx: ?*anyopaque) void {
+                const typed_handler: *const fn(*Element, *EventType, ?*anyopaque) void = @ptrCast(@alignCast(handler_ptr));
+                const typed_event: *EventType = @ptrCast(@alignCast(event_ptr));
+                typed_handler(element, typed_event, ctx);
+            }
+        }.call;
+        
+        const wrapper = EventListenerWrapper{
+            .event_type_id = event.typeId(EventType),
+            .handler_ptr = @ptrCast(handler),
+            .invoke = invoker,
+            .context = context,
+            .use_capture = use_capture,
+        };
+        
+        try self.event_listeners.append(self.allocator, wrapper);
+    }
+    
+    /// Remove event listener from this element
+    pub fn removeEventListener(
+        self: *Element,
+        comptime EventType: type,
+        handler: *const fn(*Element, *EventType, ?*anyopaque) void,
+    ) void {
+        const type_id = event.typeId(EventType);
+        const handler_ptr: *const anyopaque = @ptrCast(handler);
+        
+        var i: usize = 0;
+        while (i < self.event_listeners.items.len) {
+            const listener = self.event_listeners.items[i];
+            if (listener.event_type_id == type_id and listener.handler_ptr == handler_ptr) {
+                _ = self.event_listeners.orderedRemove(i);
+                // Don't increment i, check same index again
+            } else {
+                i += 1;
+            }
+        }
+    }
+    
+    /// Dispatch event to listeners on this element
+    pub fn dispatchEvent(
+        self: *Element,
+        comptime EventType: type,
+        event_data: *EventType,
+    ) void {
+        const type_id = event.typeId(EventType);
+        
+        // Set current target
+        event_data.base.current_target = self;
+        
+        // Call all matching listeners
+        for (self.event_listeners.items) |listener| {
+            // Stop if immediate propagation was stopped
+            if (event_data.base.immediate_propagation_stopped) {
+                break;
+            }
+            
+            // Only call listeners for this event type
+            if (listener.event_type_id == type_id) {
+                listener.invoke(listener.handler_ptr, self, event_data, listener.context);
+            }
         }
     }
 };
