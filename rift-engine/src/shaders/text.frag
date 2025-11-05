@@ -2,6 +2,7 @@
 
 // Input from vertex shader
 layout(location = 0) in vec2 fragTexCoord;
+layout(location = 1) in vec4 fragColor;
 
 // Output color
 layout(location = 0) out vec4 outColor;
@@ -41,8 +42,8 @@ void main() {
     // Smooth anti-aliasing using derivatives
     float opacity = smoothstep(-edgeWidth, edgeWidth, screenPxDistance);
     
-    // Apply text color with calculated opacity
-    outColor = vec4(push.color.rgb, push.color.a * opacity);
+    // Apply text color with calculated opacity (from vertex color, not push constants)
+    outColor = vec4(fragColor.rgb, fragColor.a * opacity);
     
     // Discard fully transparent pixels (optional optimization)
     if (outColor.a < 0.01) {
