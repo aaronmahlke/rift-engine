@@ -58,30 +58,22 @@ fn framebufferResizeCallback(window: ?*c.GLFWwindow, width: c_int, height: c_int
     if (engine_ptr) |ptr| {
         const engine: *Engine = @ptrCast(@alignCast(ptr));
         
-        // Check throttling - don't recreate more than 60fps
-        const current_time = std.time.milliTimestamp();
-        const time_since_last = current_time - engine.last_swapchain_recreation_time;
-        
-        if (time_since_last >= 16) {
-            // Handle resize immediately (macOS blocks main loop during resize)
-            engine.handleResize() catch {
-                // If resize fails, defer to main loop
-                engine.resize_pending = true;
-                return;
-            };
-            
-            // If we have a render callback, render a frame now
-            if (engine.render_callback) |callback| {
-                callback(engine) catch {
-                    // Rendering failed, but that's ok
-                };
-            } else {
-                // No callback, just request refresh
-                c.glfwPostEmptyEvent();
-            }
-        } else {
-            // Too soon, defer to main loop
+        // Handle resize immediately (macOS blocks main loop during resize)
+        // NO THROTTLING - let's see what happens!
+        engine.handleResize() catch {
+            // If resize fails, defer to main loop
             engine.resize_pending = true;
+            return;
+        };
+        
+        // If we have a render callback, render a frame now
+        if (engine.render_callback) |callback| {
+            callback(engine) catch {
+                // Rendering failed, but that's ok
+            };
+        } else {
+            // No callback, just request refresh
+            c.glfwPostEmptyEvent();
         }
     }
 }

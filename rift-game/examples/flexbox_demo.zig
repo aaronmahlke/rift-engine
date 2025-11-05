@@ -32,7 +32,7 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
     return try builder.box(.{
         .width = ui.auto(),
         .height = ui.auto(),
-        .background_color = .{ 0.05, 0.05, 0.05, 1.0 },
+        .background_color = .{ 0.00, 0.00, 0.00, 1.0 },
         .padding = 20,
         .flex_direction = .column,
         .gap = 15,
