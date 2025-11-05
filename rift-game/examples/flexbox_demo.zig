@@ -32,16 +32,16 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
     return try builder.box(.{
         .width = ui.auto(),
         .height = ui.auto(),
-        .background_color = .{ 0.00, 0.00, 0.00, 1.0 },
-        .padding = 20,
+        .background_color = ui.neutral(950),
+        .padding = 5,
         .flex_direction = .column,
-        .gap = 15,
+        .gap = 5,
         .children = &.{
             // Header with horizontal layout
             try builder.box(.{
                 .width = ui.auto(),
                 .height = ui.auto(),
-                .background_color = .{ 0.15, 0.15, 0.2, 1.0 },
+                .background_color = ui.neutral(900),
                 .padding = 15,
                 .flex_direction = .row,
                 .justify_content = .space_between,
@@ -49,11 +49,11 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                 .children = &.{
                     try builder.text("Flexbox Demo", .{
                         .font_size = 32,
-                        .color = .{ 1.0, 1.0, 1.0, 1.0 },
+                        .color = ui.white,
                     }),
                     try builder.text("Powered by Rift", .{
                         .font_size = 16,
-                        .color = .{ 0.7, 0.7, 0.7, 1.0 },
+                        .color = ui.neutral(400),
                     }),
                 },
             }),
@@ -64,39 +64,39 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                 .height = ui.auto(),
                 .flex_direction = .row,
                 .justify_content = .space_between,
-                .gap = 10,
-                .padding = 10,
+                .gap = 5,
+                .padding = 0,
                 .children = &.{
                     try builder.box(.{
                         .width = ui.percent(0.5),
-                        .background_color = .{ 0.3, 0.2, 0.4, 1.0 },
+                        .background_color = ui.purple(700),
                         .padding = 15,
                         .children = &.{
                             try builder.text("Card 1", .{
-                                .font_size = 20,
-                                .color = .{ 1.0, 1.0, 1.0, 1.0 },
+                                .font_size = 16,
+                                .color = ui.white,
                             }),
                         },
                     }),
                     try builder.box(.{
                         .flex_grow = 1,
-                        .background_color = .{ 0.2, 0.4, 0.3, 1.0 },
+                        .background_color = ui.emerald(700),
                         .padding = 15,
                         .children = &.{
                             try builder.text("Card 2", .{
-                                .font_size = 20,
-                                .color = .{ 1.0, 1.0, 1.0, 1.0 },
+                                .font_size = 16,
+                                .color = ui.white,
                             }),
                         },
                     }),
                     try builder.box(.{
                         .flex_grow = 1,
-                        .background_color = .{ 0.4, 0.3, 0.2, 1.0 },
+                        .background_color = ui.amber(700),
                         .padding = 15,
                         .children = &.{
                             try builder.text("Card 3", .{
-                                .font_size = 20,
-                                .color = .{ 1.0, 1.0, 1.0, 1.0 },
+                                .font_size = 16,
+                                .color = ui.white,
                             }),
                         },
                     }),
@@ -106,19 +106,20 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
             // Centered content
             try builder.box(.{
                 .width = ui.auto(),
-                .height = ui.px(150),
-                .background_color = .{ 0.2, 0.2, 0.25, 1.0 },
+                .height = ui.auto(),
+                .flex_grow = 1,
+                .background_color = ui.neutral(900),
                 .flex_direction = .row,
                 .justify_content = .center,
                 .align_items = .center,
                 .children = &.{
                     try builder.box(.{
-                        .background_color = .{ 0.8, 0.2, 0.2, 1.0 },
+                        .background_color = ui.neutral(800),
                         .padding = 20,
                         .children = &.{
                             try builder.text("Centered!", .{
-                                .font_size = 24,
-                                .color = .{ 1.0, 1.0, 1.0, 1.0 },
+                                .font_size = 16,
+                                .color = ui.white,
                             }),
                         },
                     }),
@@ -129,7 +130,7 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
             try builder.box(.{
                 .width = ui.auto(),
                 .height = ui.auto(),
-                .background_color = .{ 0.1, 0.1, 0.1, 1.0 },
+                .background_color = ui.neutral(900),
                 .padding = 10,
                 .flex_direction = .row,
                 .justify_content = .flex_end,
@@ -137,15 +138,15 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                 .children = &.{
                     try builder.text("Action 1", .{
                         .font_size = 14,
-                        .color = .{ 0.7, 0.7, 0.7, 1.0 },
+                        .color = ui.neutral(400),
                     }),
                     try builder.text("Action 2", .{
                         .font_size = 14,
-                        .color = .{ 0.7, 0.7, 0.7, 1.0 },
+                        .color = ui.neutral(400),
                     }),
                     try builder.text("Action 3", .{
                         .font_size = 14,
-                        .color = .{ 0.7, 0.7, 0.7, 1.0 },
+                        .color = ui.neutral(400),
                     }),
                 },
             }),

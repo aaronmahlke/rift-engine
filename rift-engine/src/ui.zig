@@ -29,3 +29,33 @@ pub const px = @import("ui/builder.zig").px;
 pub const percent = @import("ui/builder.zig").percent;
 pub const auto = @import("ui/builder.zig").auto;
 
+// Color system
+const color = @import("ui/color.zig");
+pub const Oklch = color.Oklch;
+
+// Tailwind color scales (functions with ui.slate(500) syntax)
+pub const red = color.red;
+pub const orange = color.orange;
+pub const amber = color.amber;
+pub const yellow = color.yellow;
+pub const lime = color.lime;
+pub const green = color.green;
+pub const emerald = color.emerald;
+pub const teal = color.teal;
+pub const cyan = color.cyan;
+pub const sky = color.sky;
+pub const blue = color.blue;
+pub const indigo = color.indigo;
+pub const violet = color.violet;
+pub const purple = color.purple;
+pub const fuchsia = color.fuchsia;
+pub const pink = color.pink;
+pub const rose = color.rose;
+pub const slate = color.slate;
+pub const gray = color.gray;
+pub const zinc = color.zinc;
+pub const neutral = color.neutral;
+pub const stone = color.stone;
+pub const black = color.black;
+pub const white = color.white;
+

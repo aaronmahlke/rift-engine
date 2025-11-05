@@ -74,7 +74,7 @@ pub const Style = struct {
     border_color: [4]f32 = .{ 0.5, 0.5, 0.5, 1.0 },
     
     /// Background color (RGBA, 0-1 range)
-    background_color: [4]f32 = .{ 0.5, 0.5, 0.5, 1.0 },
+    background_color: [4]f32 = .{ 0.0, 0.0, 0.0, 0.0 },
     
     /// Text color (RGBA, 0-1 range)
     text_color: [4]f32 = .{ 1.0, 1.0, 1.0, 1.0 },
