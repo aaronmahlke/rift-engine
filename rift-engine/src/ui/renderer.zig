@@ -13,6 +13,7 @@ const RectPushConstants = extern struct {
     size: [2]f32,
     _padding: [2]f32 = .{ 0.0, 0.0 }, // Padding to align color to 16 bytes
     color: [4]f32,
+    border_radius: [4]f32, // Border radius for each corner (TL, TR, BR, BL)
 };
 
 /// UI Renderer - renders UI elements to the screen
@@ -37,7 +38,7 @@ pub const UIRenderer = struct {
     pub fn init(allocator: std.mem.Allocator, device: c.VkDevice, render_pass: c.VkRenderPass, text_renderer: ?*TextRenderer) !UIRenderer {
         // Create pipeline layout with push constants
         const push_constant_range = c.VkPushConstantRange{
-            .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT,
+            .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT | c.VK_SHADER_STAGE_FRAGMENT_BIT,
             .offset = 0,
             .size = @sizeOf(RectPushConstants),
         };
@@ -102,6 +103,12 @@ pub const UIRenderer = struct {
         switch (elem.element_type) {
             .box => {
                 // Draw background rectangle
+                const border_radius = [4]f32{
+                    elem.style.border_radius.top_left,
+                    elem.style.border_radius.top_right,
+                    elem.style.border_radius.bottom_right,
+                    elem.style.border_radius.bottom_left,
+                };
                 try self.drawRect(
                     command_buffer,
                     elem.layout.x,
@@ -109,6 +116,7 @@ pub const UIRenderer = struct {
                     elem.layout.width,
                     elem.layout.height,
                     elem.style.background_color,
+                    border_radius,
                     width,
                     height,
                 );
@@ -144,7 +152,7 @@ pub const UIRenderer = struct {
         }
     }
 
-    /// Draw a colored rectangle
+    /// Draw a colored rectangle with optional border radius
     fn drawRect(
         self: *UIRenderer,
         command_buffer: c.VkCommandBuffer,
@@ -153,6 +161,7 @@ pub const UIRenderer = struct {
         w: f32,
         h: f32,
         color: [4]f32,
+        border_radius: [4]f32,
         screen_width: u32,
         screen_height: u32,
     ) !void {
@@ -162,12 +171,13 @@ pub const UIRenderer = struct {
             .position = .{ x, y },
             .size = .{ w, h },
             .color = color,
+            .border_radius = border_radius,
         };
 
         c.vkCmdPushConstants(
             command_buffer,
             self.pipeline_layout,
-            c.VK_SHADER_STAGE_VERTEX_BIT,
+            c.VK_SHADER_STAGE_VERTEX_BIT | c.VK_SHADER_STAGE_FRAGMENT_BIT,
             0,
             @sizeOf(RectPushConstants),
             &push_constants,

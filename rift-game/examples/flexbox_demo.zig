@@ -132,6 +132,7 @@ fn buildUITree(builder: *ui.Builder) !*ui.Element {
                 .height = ui.auto(),
                 .background_color = ui.neutral(900),
                 .padding = 10,
+                .border_radius = ui.radius(10),
                 .flex_direction = .row,
                 .justify_content = .flex_end,
                 .gap = 10,

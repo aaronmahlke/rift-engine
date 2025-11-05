@@ -26,6 +26,7 @@ pub const Builder = struct {
         if (opts.background_color) |c| style.background_color = c;
         if (opts.border_width) |bw| style.border_width = bw;
         if (opts.border_color) |bc| style.border_color = bc;
+        if (opts.border_radius) |br| style.border_radius = br;
 
         // Padding
         if (opts.padding) |p| {
@@ -66,18 +67,18 @@ pub const Builder = struct {
         if (opts.margin_right) |mr| style.margin_right = mr;
         if (opts.margin_bottom) |mb| style.margin_bottom = mb;
         if (opts.margin_left) |ml| style.margin_left = ml;
-        
+
         // Flexbox properties
         if (opts.flex_direction) |fd| style.flex_direction = fd;
         if (opts.justify_content) |jc| style.justify_content = jc;
         if (opts.align_items) |ai| style.align_items = ai;
         if (opts.gap) |g| style.gap = g;
-        
+
         // Flex item properties
         if (opts.flex_grow) |fg| style.flex_grow = fg;
         if (opts.flex_shrink) |fs| style.flex_shrink = fs;
         if (opts.flex_basis) |fb| style.flex_basis = fb;
-        
+
         const elem = try Element.init(self.allocator, self.id_gen.generate(), style);
 
         // Add children if provided
@@ -138,13 +139,14 @@ pub const BoxOptions = struct {
     background_color: ?[4]f32 = null,
     border_width: ?f32 = null,
     border_color: ?[4]f32 = null,
-    
+    border_radius: ?@import("style.zig").BorderRadius = null,
+
     // Flexbox properties
     flex_direction: ?@import("style.zig").FlexDirection = null,
     justify_content: ?@import("style.zig").JustifyContent = null,
     align_items: ?@import("style.zig").AlignItems = null,
     gap: ?f32 = null,
-    
+
     // Flex item properties
     flex_grow: ?f32 = null,
     flex_shrink: ?f32 = null,

@@ -9,6 +9,7 @@ pub const ElementType = @import("ui/element.zig").ElementType;
 // Styling
 pub const Style = @import("ui/style.zig").Style;
 pub const SizeValue = @import("ui/style.zig").SizeValue;
+pub const BorderRadius = @import("ui/style.zig").BorderRadius;
 
 // Layout
 pub const Layout = @import("ui/layout.zig").Layout;
@@ -58,4 +59,14 @@ pub const neutral = color.neutral;
 pub const stone = color.stone;
 pub const black = color.black;
 pub const white = color.white;
+
+/// Convenience function for uniform border radius (all corners the same)
+pub fn radius(r: f32) BorderRadius {
+    return BorderRadius{
+        .top_left = r,
+        .top_right = r,
+        .bottom_right = r,
+        .bottom_left = r,
+    };
+}
 

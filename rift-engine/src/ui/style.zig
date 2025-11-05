@@ -41,6 +41,14 @@ pub const AlignItems = enum {
     stretch,       // Stretch to fill
 };
 
+/// Border radius for each corner (clockwise from top-left)
+pub const BorderRadius = struct {
+    top_left: f32 = 0.0,
+    top_right: f32 = 0.0,
+    bottom_right: f32 = 0.0,
+    bottom_left: f32 = 0.0,
+};
+
 /// Style properties for UI elements
 pub const Style = struct {
     /// Width
@@ -72,6 +80,9 @@ pub const Style = struct {
     
     /// Border color (RGBA, 0-1 range)
     border_color: [4]f32 = .{ 0.5, 0.5, 0.5, 1.0 },
+    
+    /// Border radius (rounded corners)
+    border_radius: BorderRadius = .{},
     
     /// Background color (RGBA, 0-1 range)
     background_color: [4]f32 = .{ 0.0, 0.0, 0.0, 0.0 },
