@@ -3,12 +3,13 @@
 // Input from vertex shader
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 1) in vec4 fragColor;
+layout(location = 2) in flat uint fragLayer; // Which layer in the texture array
 
 // Output color
 layout(location = 0) out vec4 outColor;
 
-// MSDF atlas texture
-layout(binding = 0) uniform sampler2D msdfAtlas;
+// Font atlas texture array (one layer per font size)
+layout(binding = 0) uniform sampler2DArray fontAtlasArray;
 
 // Push constants for text color
 layout(push_constant) uniform PushConstants {
@@ -26,23 +27,25 @@ float median(float r, float g, float b) {
 }
 
 void main() {
-    // Sample the MSDF texture (RGB channels contain signed distances)
-    vec3 msd = texture(msdfAtlas, fragTexCoord).rgb;
+    float opacity;
     
-    // Calculate signed distance using median of three channels
-    float sd = median(msd.r, msd.g, msd.b);
+    // Sample from the correct layer in the texture array
+    vec3 texCoord3D = vec3(fragTexCoord, float(fragLayer));
     
-    // Convert to screen-space distance
-    float screenPxDistance = push.pxRange * (sd - 0.5);
+    // Check if this is a FreeType grayscale font (pxRange == 0.0) or MSDF (pxRange > 0.0)
+    if (push.pxRange > 0.01) {
+        // MSDF rendering
+        vec3 msd = texture(fontAtlasArray, texCoord3D).rgb;
+        float sd = median(msd.r, msd.g, msd.b);
+        float screenPxDistance = push.pxRange * (sd - 0.5);
+        float edgeWidth = 0.7 * fwidth(screenPxDistance);
+        opacity = smoothstep(-edgeWidth, edgeWidth, screenPxDistance);
+    } else {
+        // FreeType grayscale rendering (R channel contains alpha)
+        opacity = texture(fontAtlasArray, texCoord3D).r;
+    }
     
-    // Calculate edge width based on how fast the distance changes across the screen
-    // This ensures smooth anti-aliasing at any zoom level
-    float edgeWidth = 0.7 * fwidth(screenPxDistance);
-    
-    // Smooth anti-aliasing using derivatives
-    float opacity = smoothstep(-edgeWidth, edgeWidth, screenPxDistance);
-    
-    // Apply text color with calculated opacity (from vertex color, not push constants)
+    // Apply text color with calculated opacity (from vertex color)
     outColor = vec4(fragColor.rgb, fragColor.a * opacity);
     
     // Discard fully transparent pixels (optional optimization)

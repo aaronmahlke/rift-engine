@@ -3,11 +3,12 @@ const c = @import("../c.zig");
 const Font = @import("font.zig").Font;
 const Buffer = @import("../vulkan/buffer.zig").Buffer;
 
-/// Vertex format for text rendering
+/// Vertex format for text rendering with texture array support
 pub const TextVertex = extern struct {
     position: [2]f32,
     tex_coord: [2]f32,
     color: [4]f32,
+    layer: u32, // Which layer in the texture array (font size index)
 };
 
 /// Push constants for text rendering
@@ -21,175 +22,45 @@ pub const TextPushConstants = extern struct {
     padding2: [3]f32, // Padding after px_range
 };
 
-/// Text renderer manages MSDF text drawing
+/// Text renderer manages multi-atlas text drawing with on-demand font loading
 pub const TextRenderer = struct {
     allocator: std.mem.Allocator,
     device: c.VkDevice,
     physical_device: c.VkPhysicalDevice,
     command_pool: c.VkCommandPool,
     queue: c.VkQueue,
+    render_pass: c.VkRenderPass,
 
     // Pipeline resources
     pipeline: c.VkPipeline,
     pipeline_layout: c.VkPipelineLayout,
     descriptor_set_layout: c.VkDescriptorSetLayout,
     descriptor_pool: c.VkDescriptorPool,
-    descriptor_set: c.VkDescriptorSet,
 
-    // Font
-    font: Font,
+    // Multi-atlas support with texture array: size -> (Font, layer_index)
+    fonts: std.AutoHashMap(u32, Font),
+    font_layers: std.AutoHashMap(u32, u32), // size -> layer index in array
+    font_path: []const u8, // Path to font file for on-demand loading
+    array_texture: ?@import("../vulkan/texture.zig").Texture, // Array texture for all font sizes
+    descriptor_set: c.VkDescriptorSet, // Single descriptor set for array texture
 
-    // Batching support - accumulate all text in a frame
+    // Batching support - accumulate all text in a frame (all sizes in one batch!)
     batch_vertices: std.ArrayList(TextVertex),
     batch_indices: std.ArrayList(u16),
+
+    // UI pipeline to rebind after text flush
+    ui_pipeline: ?c.VkPipeline,
+    ui_pipeline_layout: ?c.VkPipelineLayout,
 
     // Dynamic vertex buffer
     vertex_buffer: ?Buffer,
     index_buffer: ?Buffer,
     max_chars: usize,
 
-    /// Initialize with a pre-loaded font
-    pub fn initWithFont(
-        allocator: std.mem.Allocator,
-        device: c.VkDevice,
-        physical_device: c.VkPhysicalDevice,
-        command_pool: c.VkCommandPool,
-        queue: c.VkQueue,
-        render_pass: c.VkRenderPass,
-        font: Font,
-    ) !TextRenderer {
-        // Create descriptor set layout
-        const sampler_binding = c.VkDescriptorSetLayoutBinding{
-            .binding = 0,
-            .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1,
-            .stageFlags = c.VK_SHADER_STAGE_FRAGMENT_BIT,
-            .pImmutableSamplers = null,
-        };
+    /// Common font sizes to pre-load into texture array
+    const FONT_SIZES = [_]u32{ 12, 14, 16, 18, 20, 24, 28, 32 };
 
-        const layout_info = c.VkDescriptorSetLayoutCreateInfo{
-            .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = 1,
-            .pBindings = &sampler_binding,
-            .flags = 0,
-            .pNext = null,
-        };
-
-        var descriptor_set_layout: c.VkDescriptorSetLayout = undefined;
-        var result = c.vkCreateDescriptorSetLayout(device, &layout_info, null, &descriptor_set_layout);
-        if (result != c.VK_SUCCESS) return error.DescriptorSetLayoutCreationFailed;
-        errdefer c.vkDestroyDescriptorSetLayout(device, descriptor_set_layout, null);
-
-        // Create pipeline layout with push constants
-        const push_constant_range = c.VkPushConstantRange{
-            .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT | c.VK_SHADER_STAGE_FRAGMENT_BIT,
-            .offset = 0,
-            .size = @sizeOf(TextPushConstants),
-        };
-
-        const pipeline_layout_info = c.VkPipelineLayoutCreateInfo{
-            .sType = c.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-            .setLayoutCount = 1,
-            .pSetLayouts = &descriptor_set_layout,
-            .pushConstantRangeCount = 1,
-            .pPushConstantRanges = &push_constant_range,
-            .flags = 0,
-            .pNext = null,
-        };
-
-        var pipeline_layout: c.VkPipelineLayout = undefined;
-        result = c.vkCreatePipelineLayout(device, &pipeline_layout_info, null, &pipeline_layout);
-        if (result != c.VK_SUCCESS) return error.PipelineLayoutCreationFailed;
-        errdefer c.vkDestroyPipelineLayout(device, pipeline_layout, null);
-
-        // Create pipeline (reuse existing createPipeline logic)
-        var renderer = TextRenderer{
-            .allocator = allocator,
-            .device = device,
-            .physical_device = physical_device,
-            .command_pool = command_pool,
-            .queue = queue,
-            .pipeline = undefined,
-            .pipeline_layout = pipeline_layout,
-            .descriptor_set_layout = descriptor_set_layout,
-            .descriptor_pool = undefined,
-            .descriptor_set = undefined,
-            .font = font,
-            .batch_vertices = std.ArrayList(TextVertex){},
-            .batch_indices = std.ArrayList(u16){},
-            .vertex_buffer = null,
-            .index_buffer = null,
-            .max_chars = 1024,
-        };
-
-        //Create pipeline
-        const pipeline = try createTextPipeline(
-            allocator,
-            device,
-            render_pass,
-            pipeline_layout,
-        );
-        renderer.pipeline = pipeline;
-
-        // Create descriptor pool
-        const pool_size = c.VkDescriptorPoolSize{
-            .type = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1,
-        };
-
-        const pool_info = c.VkDescriptorPoolCreateInfo{
-            .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .poolSizeCount = 1,
-            .pPoolSizes = &pool_size,
-            .maxSets = 1,
-            .flags = 0,
-            .pNext = null,
-        };
-
-        var descriptor_pool: c.VkDescriptorPool = undefined;
-        result = c.vkCreateDescriptorPool(device, &pool_info, null, &descriptor_pool);
-        if (result != c.VK_SUCCESS) return error.DescriptorPoolCreationFailed;
-        renderer.descriptor_pool = descriptor_pool;
-
-        // Allocate descriptor set
-        const alloc_info = c.VkDescriptorSetAllocateInfo{
-            .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-            .descriptorPool = descriptor_pool,
-            .descriptorSetCount = 1,
-            .pSetLayouts = &descriptor_set_layout,
-            .pNext = null,
-        };
-
-        var descriptor_set: c.VkDescriptorSet = undefined;
-        result = c.vkAllocateDescriptorSets(device, &alloc_info, &descriptor_set);
-        if (result != c.VK_SUCCESS) return error.DescriptorSetAllocationFailed;
-        renderer.descriptor_set = descriptor_set;
-
-        // Update descriptor set with font texture
-        const image_info = c.VkDescriptorImageInfo{
-            .imageLayout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .imageView = font.atlas_texture.view,
-            .sampler = font.atlas_texture.sampler,
-        };
-
-        const descriptor_write = c.VkWriteDescriptorSet{
-            .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = descriptor_set,
-            .dstBinding = 0,
-            .dstArrayElement = 0,
-            .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1,
-            .pImageInfo = &image_info,
-            .pBufferInfo = null,
-            .pTexelBufferView = null,
-            .pNext = null,
-        };
-
-        c.vkUpdateDescriptorSets(device, 1, &descriptor_write, 0, null);
-
-        return renderer;
-    }
-
+    /// Initialize text renderer with pre-loaded font sizes in a texture array
     pub fn init(
         allocator: std.mem.Allocator,
         device: c.VkDevice,
@@ -197,21 +68,8 @@ pub const TextRenderer = struct {
         command_pool: c.VkCommandPool,
         queue: c.VkQueue,
         render_pass: c.VkRenderPass,
-        font_atlas_path: []const u8,
-        font_metrics_path: []const u8,
+        font_path: []const u8,
     ) !TextRenderer {
-        // Load font
-        var font = try @import("font.zig").loadFont(
-            allocator,
-            device,
-            physical_device,
-            command_pool,
-            queue,
-            font_atlas_path,
-            font_metrics_path,
-        );
-        errdefer font.deinit(device);
-
         // Create descriptor set layout
         const sampler_binding = c.VkDescriptorSetLayoutBinding{
             .binding = 0,
@@ -265,17 +123,17 @@ pub const TextRenderer = struct {
         );
         errdefer c.vkDestroyPipeline(device, pipeline, null);
 
-        // Create descriptor pool
+        // Create descriptor pool (support up to 32 different font sizes)
         const pool_size = c.VkDescriptorPoolSize{
             .type = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1,
+            .descriptorCount = 32,
         };
 
         const pool_info = c.VkDescriptorPoolCreateInfo{
             .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             .poolSizeCount = 1,
             .pPoolSizes = &pool_size,
-            .maxSets = 1,
+            .maxSets = 32,
             .flags = 0,
             .pNext = null,
         };
@@ -285,7 +143,86 @@ pub const TextRenderer = struct {
         if (result != c.VK_SUCCESS) return error.DescriptorPoolCreationFailed;
         errdefer c.vkDestroyDescriptorPool(device, descriptor_pool, null);
 
-        // Allocate descriptor set
+        // Duplicate font_path string for storage
+        const font_path_copy = try allocator.dupe(u8, font_path);
+        errdefer allocator.free(font_path_copy);
+
+        // Pre-load all common font sizes and create texture array
+        std.log.info("Pre-loading {} font sizes for texture array...", .{FONT_SIZES.len});
+
+        var fonts_map = std.AutoHashMap(u32, Font).init(allocator);
+        errdefer {
+            var font_iter = fonts_map.valueIterator();
+            while (font_iter.next()) |font| font.deinit(device);
+            fonts_map.deinit();
+        }
+
+        var font_layers_map = std.AutoHashMap(u32, u32).init(allocator);
+        errdefer font_layers_map.deinit();
+
+        // Load all font sizes using FontCache to get raw pixel data
+        const font_cache_mod = @import("font_cache.zig");
+        var font_cache = try font_cache_mod.FontCache.init(allocator, .{});
+        defer font_cache.deinit();
+
+        // Store BakedFont data for all sizes (these contain the pixel data)
+        var baked_fonts = try allocator.alloc(font_cache_mod.freetype_baker.BakedFont, FONT_SIZES.len);
+        defer {
+            for (baked_fonts) |*baked| {
+                allocator.free(baked.glyphs);
+                allocator.free(baked.atlas_pixels);
+            }
+            allocator.free(baked_fonts);
+        }
+
+        var atlas_width: u32 = 0;
+        var atlas_height: u32 = 0;
+        const atlas_format: c.VkFormat = c.VK_FORMAT_R8_UNORM; // Grayscale for FreeType
+
+        for (FONT_SIZES, 0..) |size, i| {
+            std.log.info("  Loading {}px font (layer {})...", .{ size, i });
+            baked_fonts[i] = try font_cache.loadFontFreeType(font_path_copy, size, null);
+
+            // All atlases must have same dimensions
+            if (i == 0) {
+                atlas_width = baked_fonts[i].atlas_width;
+                atlas_height = baked_fonts[i].atlas_height;
+                std.log.info("Array texture dimensions: {}x{}", .{ atlas_width, atlas_height });
+            } else {
+                // Verify all atlases are the same size
+                if (baked_fonts[i].atlas_width != atlas_width or baked_fonts[i].atlas_height != atlas_height) {
+                    std.log.err("Font size {}px has different atlas dimensions ({}x{}) than first font ({}x{})", .{ size, baked_fonts[i].atlas_width, baked_fonts[i].atlas_height, atlas_width, atlas_height });
+                    return error.InconsistentAtlasSizes;
+                }
+            }
+
+            try font_layers_map.put(size, @intCast(i));
+        }
+
+        // Collect all atlas pixel data for array texture
+        var atlas_layers = try allocator.alloc([]const u8, FONT_SIZES.len);
+        defer allocator.free(atlas_layers);
+
+        for (baked_fonts, 0..) |baked, i| {
+            atlas_layers[i] = baked.atlas_pixels;
+            std.log.info("  Layer {} ({}px): {} bytes, {} glyphs", .{ i, FONT_SIZES[i], baked.atlas_pixels.len, baked.glyphs.len });
+        }
+
+        // Create array texture from all layers
+        const texture_mod = @import("../vulkan/texture.zig");
+        const array_texture = try texture_mod.createArrayFromLayers(
+            device,
+            physical_device,
+            command_pool,
+            queue,
+            atlas_layers,
+            atlas_width,
+            atlas_height,
+            atlas_format,
+        );
+        errdefer array_texture.deinit(device);
+
+        // Create single descriptor set for the array texture
         const alloc_info = c.VkDescriptorSetAllocateInfo{
             .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = descriptor_pool,
@@ -298,11 +235,11 @@ pub const TextRenderer = struct {
         result = c.vkAllocateDescriptorSets(device, &alloc_info, &descriptor_set);
         if (result != c.VK_SUCCESS) return error.DescriptorSetAllocationFailed;
 
-        // Update descriptor set with font atlas
+        // Update descriptor set with array texture
         const image_info = c.VkDescriptorImageInfo{
             .imageLayout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .imageView = font.atlas_texture.view,
-            .sampler = font.atlas_texture.sampler,
+            .imageView = array_texture.view,
+            .sampler = array_texture.sampler,
         };
 
         const descriptor_write = c.VkWriteDescriptorSet{
@@ -320,7 +257,54 @@ pub const TextRenderer = struct {
 
         c.vkUpdateDescriptorSets(device, 1, &descriptor_write, 0, null);
 
-        std.log.info("Text renderer initialized", .{});
+        // Now create Font objects from BakedFont data
+        // Each Font will share the same array texture
+        const font_mod = @import("font.zig");
+        for (baked_fonts, 0..) |baked, i| {
+            const size = FONT_SIZES[i];
+
+            // Convert BakedFont glyphs to Font format
+            var glyphs = std.AutoHashMap(u32, font_mod.Glyph).init(allocator);
+            errdefer glyphs.deinit();
+
+            const atlas_width_f = @as(f32, @floatFromInt(atlas_width));
+            const atlas_height_f = @as(f32, @floatFromInt(atlas_height));
+            const pixel_size_f = @as(f32, @floatFromInt(size));
+
+            for (baked.glyphs) |glyph_meta| {
+                const glyph = font_mod.Glyph{
+                    .unicode = glyph_meta.unicode,
+                    .atlas_x = glyph_meta.atlas_x,
+                    .atlas_y = glyph_meta.atlas_y,
+                    .atlas_width = glyph_meta.atlas_width,
+                    .atlas_height = glyph_meta.atlas_height,
+                    .plane_left = glyph_meta.bearing_x / pixel_size_f,
+                    .plane_bottom = -(glyph_meta.atlas_height - glyph_meta.bearing_y) / pixel_size_f,
+                    .plane_right = (glyph_meta.bearing_x + glyph_meta.atlas_width) / pixel_size_f,
+                    .plane_top = glyph_meta.bearing_y / pixel_size_f,
+                    .advance = glyph_meta.advance / pixel_size_f,
+                };
+
+                try glyphs.put(glyph_meta.unicode, glyph);
+            }
+
+            // Create Font with shared array texture
+            const font = font_mod.Font{
+                .allocator = allocator,
+                .atlas_texture = array_texture, // All fonts share the same array texture
+                .glyphs = glyphs,
+                .atlas_width = atlas_width_f,
+                .atlas_height = atlas_height_f,
+                .line_height = baked.line_height / pixel_size_f,
+                .ascent = baked.ascent / pixel_size_f,
+                .descent = baked.descent / pixel_size_f,
+                .px_range = 0.0, // FreeType fonts don't use distance fields
+            };
+
+            try fonts_map.put(size, font);
+        }
+
+        std.log.info("Texture array created successfully with {} layers", .{FONT_SIZES.len});
 
         return TextRenderer{
             .allocator = allocator,
@@ -328,26 +312,97 @@ pub const TextRenderer = struct {
             .physical_device = physical_device,
             .command_pool = command_pool,
             .queue = queue,
+            .render_pass = render_pass,
             .pipeline = pipeline,
             .pipeline_layout = pipeline_layout,
             .descriptor_set_layout = descriptor_set_layout,
             .descriptor_pool = descriptor_pool,
+            .fonts = fonts_map,
+            .font_layers = font_layers_map,
+            .font_path = font_path_copy,
+            .array_texture = array_texture,
             .descriptor_set = descriptor_set,
-            .font = font,
             .batch_vertices = std.ArrayList(TextVertex){},
             .batch_indices = std.ArrayList(u16){},
+            .ui_pipeline = null,
+            .ui_pipeline_layout = null,
             .vertex_buffer = null,
             .index_buffer = null,
-            .max_chars = 0,
+            .max_chars = 1024,
         };
     }
 
+    /// Set the UI pipeline to rebind after text flushes
+    pub fn setUIPipeline(self: *TextRenderer, pipeline: c.VkPipeline, layout: c.VkPipelineLayout) void {
+        self.ui_pipeline = pipeline;
+        self.ui_pipeline_layout = layout;
+    }
+
+    /// Get font metrics (ascent, descent, line_height) at a specific pixel size
+    pub fn getFontMetrics(self: *TextRenderer, pixel_size: u32) !struct { ascent: f32, descent: f32, line_height: f32 } {
+        // Find nearest pre-loaded font size
+        var best_size: u32 = FONT_SIZES[0];
+        var best_diff: u32 = if (pixel_size > best_size) pixel_size - best_size else best_size - pixel_size;
+
+        for (FONT_SIZES[1..]) |size| {
+            const diff = if (pixel_size > size) pixel_size - size else size - pixel_size;
+            if (diff < best_diff) {
+                best_size = size;
+                best_diff = diff;
+            }
+        }
+
+        const font = self.fonts.get(best_size) orelse return error.FontNotLoaded;
+        const scale = @as(f32, @floatFromInt(pixel_size)) / @as(f32, @floatFromInt(best_size));
+
+        return .{
+            .ascent = font.ascent * scale,
+            .descent = font.descent * scale,
+            .line_height = font.line_height * scale,
+        };
+    }
+
+    /// NOTE: On-demand font loading is no longer supported with texture arrays.
+    /// All fonts are pre-loaded at init time. This function is kept for compatibility
+    /// but will return the nearest pre-loaded font size.
+    pub fn getOrLoadFont(self: *TextRenderer, pixel_size: u32) !*const Font {
+        // Find nearest pre-loaded font size
+        var best_size: u32 = FONT_SIZES[0];
+        var best_diff: u32 = if (pixel_size > best_size) pixel_size - best_size else best_size - pixel_size;
+
+        for (FONT_SIZES[1..]) |size| {
+            const diff = if (pixel_size > size) pixel_size - size else size - pixel_size;
+            if (diff < best_diff) {
+                best_size = size;
+                best_diff = diff;
+            }
+        }
+
+        return self.fonts.getPtr(best_size) orelse return error.FontNotLoaded;
+    }
+
     pub fn deinit(self: *TextRenderer) void {
+        // Cleanup all fonts (but NOT their textures - they share the array texture)
+        var font_iter = self.fonts.valueIterator();
+        while (font_iter.next()) |font| {
+            font.glyphs.deinit(); // Only free the glyphs HashMap
+        }
+        self.fonts.deinit();
+        self.font_layers.deinit();
+
+        // Cleanup the shared array texture
+        if (self.array_texture) |tex| {
+            tex.deinit(self.device);
+        }
+
+        self.allocator.free(self.font_path);
+
+        if (self.vertex_buffer) |*vb| vb.deinit(self.device);
+        if (self.index_buffer) |*ib| ib.deinit(self.device);
+
         self.batch_vertices.deinit(self.allocator);
         self.batch_indices.deinit(self.allocator);
-        if (self.vertex_buffer) |vb| vb.deinit(self.device);
-        if (self.index_buffer) |ib| ib.deinit(self.device);
-        self.font.deinit(self.device);
+
         c.vkDestroyDescriptorPool(self.device, self.descriptor_pool, null);
         c.vkDestroyPipeline(self.device, self.pipeline, null);
         c.vkDestroyPipelineLayout(self.device, self.pipeline_layout, null);
@@ -369,11 +424,14 @@ pub const TextRenderer = struct {
     ) !void {
         if (self.batch_vertices.items.len == 0) return;
 
+        // Use the pre-created descriptor set for the texture array
+        // No need to allocate or update - it's already set up in init()
+
         // Ensure buffers are large enough
         const vertex_count = self.batch_vertices.items.len;
         if (self.vertex_buffer == null or self.max_chars * 4 < vertex_count) {
-            if (self.vertex_buffer) |vb| vb.deinit(self.device);
-            if (self.index_buffer) |ib| ib.deinit(self.device);
+            if (self.vertex_buffer) |*vb| vb.deinit(self.device);
+            if (self.index_buffer) |*ib| ib.deinit(self.device);
 
             const new_max = @max(self.max_chars, (vertex_count / 4) * 2);
             const vertex_size = new_max * 4 * @sizeOf(TextVertex);
@@ -412,7 +470,7 @@ pub const TextRenderer = struct {
             .scale = 1.0,
             .padding = .{ 0.0, 0.0, 0.0 },
             .color = .{ 1.0, 1.0, 1.0, 1.0 },
-            .px_range = self.font.px_range,
+            .px_range = 0.0, // FreeType fonts don't use distance fields
             .padding2 = .{ 0.0, 0.0, 0.0 },
         };
 
@@ -461,9 +519,15 @@ pub const TextRenderer = struct {
         c.vkCmdBindIndexBuffer(command_buffer, self.index_buffer.?.buffer, 0, c.VK_INDEX_TYPE_UINT16);
 
         c.vkCmdDrawIndexed(command_buffer, @intCast(self.batch_indices.items.len), 1, 0, 0, 0);
+
+        // Rebind UI pipeline if set (so subsequent UI drawing works)
+        if (self.ui_pipeline) |ui_pipeline| {
+            c.vkCmdBindPipeline(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, ui_pipeline);
+        }
     }
 
     /// Draw text at screen position (adds to batch, doesn't draw immediately)
+    /// The `scale` parameter is the font size in pixels - each size gets its own atlas
     pub fn drawText(
         self: *TextRenderer,
         command_buffer: c.VkCommandBuffer,
@@ -475,11 +539,33 @@ pub const TextRenderer = struct {
         screen_width: u32,
         screen_height: u32,
     ) !void {
-        _ = command_buffer;
-        _ = screen_width;
-        _ = screen_height;
+        _ = command_buffer; // Batching - actual draw happens in flush()
+        _ = screen_width; // Not needed for batching
+        _ = screen_height; // Not needed for batching
 
         if (text.len == 0) return;
+
+        // Find the nearest pre-loaded font size to the requested scale
+        const requested_size = @as(u32, @intFromFloat(@round(scale)));
+        var best_size: u32 = FONT_SIZES[0];
+        var best_diff: u32 = if (requested_size > best_size) requested_size - best_size else best_size - requested_size;
+
+        for (FONT_SIZES[1..]) |size| {
+            const diff = if (requested_size > size) requested_size - size else size - requested_size;
+            if (diff < best_diff) {
+                best_size = size;
+                best_diff = diff;
+            }
+        }
+
+        // Get the pre-loaded font and its layer index
+        const font = self.fonts.get(best_size) orelse return error.FontNotLoaded;
+        const layer = self.font_layers.get(best_size) orelse return error.LayerNotFound;
+
+        // Font metrics are already normalized to the font size, so we use the requested scale directly
+        // For example, if plane_left = 0.5 for a 20px font (10 pixels), and we want 32px text:
+        // We do: 0.5 * 32 = 16 pixels, which is the correct scaled size
+        const actual_scale = scale;
 
         // Layout text and add to batch
         const base_vertex: u16 = @intCast(self.batch_vertices.items.len);
@@ -489,26 +575,27 @@ pub const TextRenderer = struct {
 
         var iter = std.unicode.Utf8View.initUnchecked(text).iterator();
         while (iter.nextCodepoint()) |codepoint| {
-            const glyph = self.font.getGlyph(codepoint) orelse continue;
+            const glyph = font.getGlyph(codepoint) orelse continue;
 
-            // Calculate quad vertices
+            // Calculate quad vertices using the actual loaded font size
             // Note: cursor_y is baseline, plane_top/bottom are relative to baseline
             // In top-left coordinate system (Y down), negate Y to flip orientation
-            const x0 = cursor_x + glyph.plane_left * scale;
-            const y0 = cursor_y - glyph.plane_top * scale; // Top of glyph (above baseline)
-            const x1 = cursor_x + glyph.plane_right * scale;
-            const y1 = cursor_y - glyph.plane_bottom * scale; // Bottom of glyph (below baseline)
+            const x0 = cursor_x + glyph.plane_left * actual_scale;
+            const y0 = cursor_y - glyph.plane_top * actual_scale; // Top of glyph (above baseline)
+            const x1 = cursor_x + glyph.plane_right * actual_scale;
+            const y1 = cursor_y - glyph.plane_bottom * actual_scale; // Bottom of glyph (below baseline)
 
             // Get UV coordinates
-            const uvs = self.font.getGlyphUVs(glyph);
+            const uvs = font.getGlyphUVs(glyph);
 
             // Add vertices (4 corners of quad)
             const vertex_index: u16 = @intCast(self.batch_vertices.items.len);
 
-            try self.batch_vertices.append(self.allocator, .{ .position = .{ x0, y0 }, .tex_coord = .{ uvs[0], uvs[1] }, .color = color });
-            try self.batch_vertices.append(self.allocator, .{ .position = .{ x1, y0 }, .tex_coord = .{ uvs[2], uvs[1] }, .color = color });
-            try self.batch_vertices.append(self.allocator, .{ .position = .{ x1, y1 }, .tex_coord = .{ uvs[2], uvs[3] }, .color = color });
-            try self.batch_vertices.append(self.allocator, .{ .position = .{ x0, y1 }, .tex_coord = .{ uvs[0], uvs[3] }, .color = color });
+            // Use the pre-determined layer index for this font size
+            try self.batch_vertices.append(self.allocator, .{ .position = .{ x0, y0 }, .tex_coord = .{ uvs[0], uvs[1] }, .color = color, .layer = layer });
+            try self.batch_vertices.append(self.allocator, .{ .position = .{ x1, y0 }, .tex_coord = .{ uvs[2], uvs[1] }, .color = color, .layer = layer });
+            try self.batch_vertices.append(self.allocator, .{ .position = .{ x1, y1 }, .tex_coord = .{ uvs[2], uvs[3] }, .color = color, .layer = layer });
+            try self.batch_vertices.append(self.allocator, .{ .position = .{ x0, y1 }, .tex_coord = .{ uvs[0], uvs[3] }, .color = color, .layer = layer });
 
             // Add indices
             const idx_offset = vertex_index - base_vertex + base_vertex;
@@ -519,62 +606,8 @@ pub const TextRenderer = struct {
             try self.batch_indices.append(self.allocator, idx_offset + 3);
             try self.batch_indices.append(self.allocator, idx_offset + 0);
 
-            // Advance cursor
-            cursor_x += glyph.advance * scale;
-        }
-    }
-
-    /// Layout text into vertex and index arrays
-    fn layoutText(
-        self: *TextRenderer,
-        text: []const u8,
-        start_x: f32,
-        start_y: f32,
-        scale: f32,
-        vertices: *std.ArrayList(TextVertex),
-        indices: *std.ArrayList(u16),
-    ) !void {
-        var cursor_x: f32 = start_x;
-        const cursor_y: f32 = start_y;
-
-        var iter = std.unicode.Utf8View.initUnchecked(text).iterator();
-        while (iter.nextCodepoint()) |codepoint| {
-            const glyph = self.font.getGlyph(codepoint) orelse continue;
-
-            // Calculate quad vertices
-            const x0 = cursor_x + glyph.plane_left * scale;
-            const y0 = cursor_y + glyph.plane_bottom * scale;
-            const x1 = cursor_x + glyph.plane_right * scale;
-            const y1 = cursor_y + glyph.plane_top * scale;
-
-            // Get UV coordinates
-            const uvs = self.font.getGlyphUVs(glyph);
-            const uv0 = uvs[0];
-            const uv1 = uvs[1];
-            const uv2 = uvs[2];
-            const uv3 = uvs[3];
-
-            // Add vertices (4 corners of quad)
-            const base_index: u16 = @intCast(vertices.items.len);
-
-            // Default white color for layoutText (this function might be unused)
-            const default_color = [4]f32{ 1.0, 1.0, 1.0, 1.0 };
-
-            try vertices.append(self.allocator, .{ .position = .{ x0, y0 }, .tex_coord = .{ uv0, uv1 }, .color = default_color }); // Bottom-left
-            try vertices.append(self.allocator, .{ .position = .{ x1, y0 }, .tex_coord = .{ uv2, uv1 }, .color = default_color }); // Bottom-right
-            try vertices.append(self.allocator, .{ .position = .{ x1, y1 }, .tex_coord = .{ uv2, uv3 }, .color = default_color }); // Top-right
-            try vertices.append(self.allocator, .{ .position = .{ x0, y1 }, .tex_coord = .{ uv0, uv3 }, .color = default_color }); // Top-left
-
-            // Add indices (2 triangles = 6 indices)
-            try indices.append(self.allocator, base_index + 0);
-            try indices.append(self.allocator, base_index + 1);
-            try indices.append(self.allocator, base_index + 2);
-            try indices.append(self.allocator, base_index + 2);
-            try indices.append(self.allocator, base_index + 3);
-            try indices.append(self.allocator, base_index + 0);
-
-            // Advance cursor
-            cursor_x += glyph.advance * scale;
+            // Advance cursor using the actual loaded font size
+            cursor_x += glyph.advance * actual_scale;
         }
     }
 };
@@ -652,13 +685,19 @@ fn createTextPipeline(
             .format = c.VK_FORMAT_R32G32B32A32_SFLOAT,
             .offset = @offsetOf(TextVertex, "color"),
         },
+        .{
+            .binding = 0,
+            .location = 3,
+            .format = c.VK_FORMAT_R32_UINT, // u32 layer index
+            .offset = @offsetOf(TextVertex, "layer"),
+        },
     };
 
     const vertex_input = c.VkPipelineVertexInputStateCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1,
         .pVertexBindingDescriptions = &binding_desc,
-        .vertexAttributeDescriptionCount = 3,
+        .vertexAttributeDescriptionCount = 4, // position, tex_coord, color, layer
         .pVertexAttributeDescriptions = &attribute_descs,
         .flags = 0,
         .pNext = null,

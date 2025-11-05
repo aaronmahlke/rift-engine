@@ -147,8 +147,8 @@ pub fn main() !void {
         var frame = try eng.beginFrame();
         defer frame.end();
 
-        // Render UI
-        try ui_renderer.render(root, frame.command_buffer, eng.swapchain.extent.width, eng.swapchain.extent.height);
+        // Render UI (apply DPI scaling)
+        try ui_renderer.render(root, frame.command_buffer, eng.swapchain.extent.width, eng.swapchain.extent.height, eng.content_scale_x);
     }
 }
 

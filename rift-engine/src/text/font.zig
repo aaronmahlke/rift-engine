@@ -2,6 +2,7 @@ const std = @import("std");
 const Texture = @import("../vulkan/texture.zig").Texture;
 const font_cache = @import("font_cache.zig");
 const font_baker = @import("font_baker.zig");
+const freetype_baker = @import("freetype_baker.zig");
 
 /// Glyph metrics for a single character
 pub const Glyph = struct {
@@ -31,7 +32,7 @@ pub const Font = struct {
     atlas_width: f32,
     atlas_height: f32,
     line_height: f32,
-    ascent: f32,  // Distance from baseline to top of capitals (normalized)
+    ascent: f32, // Distance from baseline to top of capitals (normalized)
     descent: f32, // Distance from baseline to bottom of descenders (normalized, typically negative)
     px_range: f32, // MSDF pixel range
 
@@ -294,5 +295,80 @@ pub fn loadFontFromTTF(
         .ascent = ascent,
         .descent = descent,
         .px_range = 2.0, // Match our MSDF generation (updated to 2.0)
+    };
+}
+
+/// Load font from TTF using FreeType (rasterized at specific pixel size)
+pub fn loadFontFreeType(
+    allocator: std.mem.Allocator,
+    device: anytype,
+    physical_device: anytype,
+    command_pool: anytype,
+    queue: anytype,
+    font_path: []const u8,
+    pixel_size: u32,
+) !Font {
+    // Initialize font cache
+    var cache = try font_cache.FontCache.init(allocator, .{});
+    defer cache.deinit();
+
+    // Load font with FreeType
+    const baked = try cache.loadFontFreeType(font_path, pixel_size, null);
+
+    // Upload grayscale atlas to GPU (R8_UNORM format)
+    const texture_mod = @import("../vulkan/texture.zig");
+    const atlas_texture = try texture_mod.createFromPixels(
+        device,
+        physical_device,
+        command_pool,
+        queue,
+        baked.atlas_pixels,
+        baked.atlas_width,
+        baked.atlas_height,
+        @import("../c.zig").VK_FORMAT_R8_UNORM,
+    );
+    errdefer atlas_texture.deinit(device);
+
+    // Convert glyphs to Font format
+    var glyphs = std.AutoHashMap(u32, Glyph).init(allocator);
+    errdefer glyphs.deinit();
+
+    const atlas_width_f = @as(f32, @floatFromInt(baked.atlas_width));
+    const atlas_height_f = @as(f32, @floatFromInt(baked.atlas_height));
+
+    // For FreeType fonts, metrics are already in pixels at the rendered size
+    // We need to normalize them to a 0-1 scale based on pixel_size
+    const pixel_size_f = @as(f32, @floatFromInt(pixel_size));
+
+    for (baked.glyphs) |glyph_meta| {
+        const glyph = Glyph{
+            .unicode = glyph_meta.unicode,
+            .atlas_x = glyph_meta.atlas_x,
+            .atlas_y = glyph_meta.atlas_y,
+            .atlas_width = glyph_meta.atlas_width,
+            .atlas_height = glyph_meta.atlas_height,
+            // Plane bounds: normalize by pixel size for consistent scaling
+            .plane_left = glyph_meta.bearing_x / pixel_size_f,
+            .plane_bottom = -(glyph_meta.atlas_height - glyph_meta.bearing_y) / pixel_size_f,
+            .plane_right = (glyph_meta.bearing_x + glyph_meta.atlas_width) / pixel_size_f,
+            .plane_top = glyph_meta.bearing_y / pixel_size_f,
+            .advance = glyph_meta.advance / pixel_size_f,
+        };
+
+        try glyphs.put(glyph_meta.unicode, glyph);
+    }
+
+    std.log.info("Loaded FreeType font with {} glyphs at {}px", .{ glyphs.count(), pixel_size });
+
+    return Font{
+        .allocator = allocator,
+        .atlas_texture = atlas_texture,
+        .glyphs = glyphs,
+        .atlas_width = atlas_width_f,
+        .atlas_height = atlas_height_f,
+        .line_height = baked.line_height / pixel_size_f,
+        .ascent = baked.ascent / pixel_size_f,
+        .descent = baked.descent / pixel_size_f,
+        .px_range = 0.0, // FreeType fonts don't use distance fields
     };
 }

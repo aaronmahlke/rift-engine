@@ -1,5 +1,6 @@
 const std = @import("std");
 const font_baker = @import("font_baker.zig");
+pub const freetype_baker = @import("freetype_baker.zig");
 
 /// Font cache configuration
 pub const FontCacheConfig = struct {
@@ -86,6 +87,55 @@ pub const FontCache = struct {
         return baked;
     }
     
+    /// Load a FreeType font at specific pixel size, using cache if available
+    pub fn loadFontFreeType(
+        self: *FontCache,
+        font_path: []const u8,
+        pixel_size: u32,
+        charset_opt: ?[]const u8,
+    ) !freetype_baker.BakedFont {
+        const charset = charset_opt orelse self.config.default_charset;
+        
+        // Generate cache key with "freetype_" prefix and pixel size
+        const cache_key = try self.generateFreeTypeCacheKey(font_path, pixel_size, charset);
+        defer self.allocator.free(cache_key);
+        
+        // Try to load from cache
+        if (try self.loadFreeTypeFromCache(cache_key)) |cached| {
+            std.debug.print("Loaded FreeType font from cache: {s} at {}px\n", .{ font_path, pixel_size });
+            return cached;
+        }
+        
+        std.debug.print("Baking FreeType font: {s} at {}px\n", .{ font_path, pixel_size });
+        
+        // Load font file
+        const font_data = try std.fs.cwd().readFileAlloc(self.allocator, font_path, 50 * 1024 * 1024);
+        defer self.allocator.free(font_data);
+        
+        // Convert charset to codepoints
+        var codepoints = try std.ArrayList(u32).initCapacity(self.allocator, charset.len);
+        defer codepoints.deinit(self.allocator);
+        
+        for (charset) |char| {
+            try codepoints.append(self.allocator, @intCast(char));
+        }
+        
+        // Bake font with FreeType
+        var baker = try freetype_baker.FreeTypeBaker.init(
+            self.allocator,
+            font_data,
+            pixel_size,
+        );
+        defer baker.deinit();
+        
+        var baked = try baker.bake(codepoints.items);
+        
+        // Save to cache
+        try self.saveFreeTypeToCache(cache_key, &baked);
+        
+        return baked;
+    }
+
     /// Generate cache key from font path and charset
     pub fn generateCacheKey(self: *FontCache, font_path: []const u8, charset: []const u8) ![]const u8 {
         var hasher = std.hash.Wyhash.init(0);
@@ -95,6 +145,19 @@ pub const FontCache = struct {
         
         // Convert hash to hex string
         const key = try std.fmt.allocPrint(self.allocator, "{x:0>16}", .{hash_value});
+        return key;
+    }
+    
+    /// Generate cache key for FreeType fonts (includes pixel size)
+    fn generateFreeTypeCacheKey(self: *FontCache, font_path: []const u8, pixel_size: u32, charset: []const u8) ![]const u8 {
+        var hasher = std.hash.Wyhash.init(0);
+        hasher.update("freetype_"); // Prefix to differentiate from MSDF cache
+        hasher.update(font_path);
+        hasher.update(std.mem.asBytes(&pixel_size));
+        hasher.update(charset);
+        const hash_value = hasher.final();
+        
+        const key = try std.fmt.allocPrint(self.allocator, "ft_{x:0>16}", .{hash_value});
         return key;
     }
     
@@ -349,6 +412,146 @@ pub const FontCache = struct {
         }
         
         std.debug.print("Cached font with key: {s}\n", .{cache_key});
+    }
+    
+    /// Load FreeType font from cache
+    fn loadFreeTypeFromCache(self: *FontCache, cache_key: []const u8) !?freetype_baker.BakedFont {
+        const atlas_path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.atlas", .{ self.cache_dir_path, cache_key });
+        defer self.allocator.free(atlas_path);
+
+        const meta_path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.meta", .{ self.cache_dir_path, cache_key });
+        defer self.allocator.free(meta_path);
+
+        // Try to open cache files
+        const atlas_file = std.fs.cwd().openFile(atlas_path, .{}) catch return null;
+        defer atlas_file.close();
+
+        const meta_data = try std.fs.cwd().readFileAlloc(self.allocator, meta_path, 10 * 1024 * 1024);
+        defer self.allocator.free(meta_data);
+
+        // Parse binary metadata
+        var offset: usize = 0;
+
+        const atlas_width = std.mem.readInt(u32, meta_data[offset..][0..4], .little);
+        offset += 4;
+        const atlas_height = std.mem.readInt(u32, meta_data[offset..][0..4], .little);
+        offset += 4;
+        const units_per_em = std.mem.readInt(u32, meta_data[offset..][0..4], .little);
+        offset += 4;
+        const ascent = @as(f32, @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little)));
+        offset += 4;
+        const descent = @as(f32, @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little)));
+        offset += 4;
+        const line_height = @as(f32, @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little)));
+        offset += 4;
+        const glyph_count = std.mem.readInt(u32, meta_data[offset..][0..4], .little);
+        offset += 4;
+
+        // Read glyphs
+        const glyphs = try self.allocator.alloc(freetype_baker.GlyphMetrics, glyph_count);
+        errdefer self.allocator.free(glyphs);
+
+        for (glyphs) |*glyph| {
+            glyph.unicode = std.mem.readInt(u32, meta_data[offset..][0..4], .little);
+            offset += 4;
+            glyph.atlas_x = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+            offset += 4;
+            glyph.atlas_y = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+            offset += 4;
+            glyph.atlas_width = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+            offset += 4;
+            glyph.atlas_height = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+            offset += 4;
+            glyph.bearing_x = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+            offset += 4;
+            glyph.bearing_y = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+            offset += 4;
+            glyph.advance = @bitCast(std.mem.readInt(u32, meta_data[offset..][0..4], .little));
+            offset += 4;
+        }
+
+        // Read atlas pixels (grayscale, 1 channel)
+        const atlas_pixels = try atlas_file.readToEndAlloc(self.allocator, 100 * 1024 * 1024);
+        errdefer self.allocator.free(atlas_pixels);
+
+        // Verify size
+        if (atlas_pixels.len != atlas_width * atlas_height) {
+            self.allocator.free(atlas_pixels);
+            self.allocator.free(glyphs);
+            return null;
+        }
+
+        return freetype_baker.BakedFont{
+            .atlas_width = atlas_width,
+            .atlas_height = atlas_height,
+            .atlas_pixels = atlas_pixels,
+            .glyphs = glyphs,
+            .line_height = line_height,
+            .ascent = ascent,
+            .descent = descent,
+            .units_per_em = units_per_em,
+        };
+    }
+    
+    /// Save FreeType font to cache
+    fn saveFreeTypeToCache(self: *FontCache, cache_key: []const u8, baked: *const freetype_baker.BakedFont) !void {
+        const atlas_path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.atlas", .{ self.cache_dir_path, cache_key });
+        defer self.allocator.free(atlas_path);
+
+        const meta_path = try std.fmt.allocPrint(self.allocator, "{s}/{s}.meta", .{ self.cache_dir_path, cache_key });
+        defer self.allocator.free(meta_path);
+
+        // Write atlas pixels (grayscale)
+        const atlas_file = try std.fs.cwd().createFile(atlas_path, .{});
+        defer atlas_file.close();
+        try atlas_file.writeAll(baked.atlas_pixels);
+
+        // Build metadata
+        // Header: width(4) + height(4) + units_per_em(4) + ascent(4) + descent(4) + line_height(4) + glyph_count(4) = 28 bytes
+        // Per glyph: unicode(4) + 7 floats (28) = 32 bytes
+        const meta_size = 28 + baked.glyphs.len * 32;
+        const meta_data = try self.allocator.alloc(u8, meta_size);
+        defer self.allocator.free(meta_data);
+
+        var offset: usize = 0;
+        std.mem.writeInt(u32, meta_data[offset..][0..4], baked.atlas_width, .little);
+        offset += 4;
+        std.mem.writeInt(u32, meta_data[offset..][0..4], baked.atlas_height, .little);
+        offset += 4;
+        std.mem.writeInt(u32, meta_data[offset..][0..4], baked.units_per_em, .little);
+        offset += 4;
+        std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(baked.ascent), .little);
+        offset += 4;
+        std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(baked.descent), .little);
+        offset += 4;
+        std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(baked.line_height), .little);
+        offset += 4;
+        std.mem.writeInt(u32, meta_data[offset..][0..4], @intCast(baked.glyphs.len), .little);
+        offset += 4;
+
+        for (baked.glyphs) |glyph| {
+            std.mem.writeInt(u32, meta_data[offset..][0..4], glyph.unicode, .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.atlas_x), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.atlas_y), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.atlas_width), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.atlas_height), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.bearing_x), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.bearing_y), .little);
+            offset += 4;
+            std.mem.writeInt(u32, meta_data[offset..][0..4], @bitCast(glyph.advance), .little);
+            offset += 4;
+        }
+
+        // Write to file
+        try std.fs.cwd().writeFile(.{ .sub_path = meta_path, .data = meta_data });
+
+        std.debug.print("Cached FreeType font with key: {s}\n", .{cache_key});
     }
 };
 

@@ -111,7 +111,7 @@ pub fn main() !void {
         var frame = try eng.beginFrame();
         defer frame.end();
 
-        // Render UI tree - block layout automatically stacks and sizes elements
-        try ui_renderer.render(root, frame.command_buffer, eng.swapchain.extent.width, eng.swapchain.extent.height);
+        // Render UI tree - block layout automatically stacks and sizes elements (apply DPI scaling)
+        try ui_renderer.render(root, frame.command_buffer, eng.swapchain.extent.width, eng.swapchain.extent.height, eng.content_scale_x);
     }
 }
