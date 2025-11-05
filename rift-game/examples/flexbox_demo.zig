@@ -2,32 +2,6 @@ const std = @import("std");
 const engine = @import("rift-engine");
 const ui = engine.ui;
 
-// Context for render callback
-const RenderContext = struct {
-    allocator: std.mem.Allocator,
-    ui_renderer: *ui.UIRenderer,
-    id_gen: *ui.ElementIdGenerator,
-};
-
-// Render callback for realtime resize
-fn renderUI(eng: *engine.Engine) !void {
-    // Get context from engine userdata
-    const ctx_ptr = @as(?*RenderContext, @ptrCast(@alignCast(eng.render_callback_userdata)));
-    if (ctx_ptr) |ctx| {
-        var frame = try eng.beginFrame();
-        defer frame.end();
-
-        // Rebuild UI tree
-        var builder = ui.Builder.init(ctx.allocator, ctx.id_gen);
-        const root = try buildUITree(&builder);
-        defer root.deinit();
-
-        // Render UI
-        try ctx.ui_renderer.render(root, frame.command_buffer, eng.swapchain.extent.width, eng.swapchain.extent.height);
-    }
-}
-
-// Build UI tree (extracted so it can be reused)
 fn buildUITree(builder: *ui.Builder) !*ui.Element {
     return try builder.box(.{
         .width = ui.auto(),
@@ -186,7 +160,7 @@ pub fn main() !void {
     var id_gen = ui.ElementIdGenerator.init();
     var builder = ui.Builder.init(allocator, &id_gen);
 
-    // Build initial UI tree
+    // Build UI tree
     const root = try buildUITree(&builder);
     defer root.deinit();
 
@@ -199,14 +173,9 @@ pub fn main() !void {
     var ui_renderer = try ui.UIRenderer.init(allocator, eng.device.logical_device, eng.pipeline.render_pass, text_renderer_ptr);
     defer ui_renderer.deinit();
 
-    // Set up render context for resize callback
-    var render_context = RenderContext{
-        .allocator = allocator,
-        .ui_renderer = &ui_renderer,
-        .id_gen = &id_gen,
-    };
-    eng.render_callback_userdata = &render_context;
-    eng.setRenderCallback(renderUI);
+    // Wire UI to engine for resize handling
+    eng.ui_renderer = &ui_renderer;
+    eng.ui_root = root;
 
     // Main loop
     while (eng.isRunning()) {

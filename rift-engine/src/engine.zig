@@ -61,20 +61,31 @@ fn framebufferResizeCallback(window: ?*c.GLFWwindow, width: c_int, height: c_int
         const engine: *Engine = @ptrCast(@alignCast(ptr));
         
         // Handle resize immediately (macOS blocks main loop during resize)
-        // NO THROTTLING - let's see what happens!
         engine.handleResize() catch {
             // If resize fails, defer to main loop
             engine.resize_pending = true;
             return;
         };
         
-        // If we have a render callback, render a frame now
-        if (engine.render_callback) |callback| {
-            callback(engine) catch {
-                // Rendering failed, but that's ok
+        // If we have a UI, re-render it with new dimensions
+        if (engine.ui_renderer != null and engine.ui_root != null) {
+            // Begin frame, render UI, end frame
+            var frame = engine.beginFrame() catch {
+                c.glfwPostEmptyEvent();
+                return;
+            };
+            defer frame.end();
+            
+            engine.ui_renderer.?.render(
+                engine.ui_root.?,
+                frame.command_buffer,
+                engine.swapchain.extent.width,
+                engine.swapchain.extent.height,
+            ) catch {
+                // Rendering failed, that's ok
             };
         } else {
-            // No callback, just request refresh
+            // No UI, just request refresh
             c.glfwPostEmptyEvent();
         }
     }
@@ -199,10 +210,6 @@ pub const Engine = struct {
     resize_pending: bool,
     last_swapchain_recreation_time: i64,
     
-    // Render callback for realtime resize
-    render_callback: ?*const fn (*Engine) anyerror!void,
-    render_callback_userdata: ?*anyopaque,
-    
     // UI event handling (optional)
     ui_renderer: ?*UIRenderer,
     ui_root: ?*Element,
@@ -252,8 +259,6 @@ pub const Engine = struct {
         // Initialize resize tracking
         engine.resize_pending = false;
         engine.last_swapchain_recreation_time = 0;
-        engine.render_callback = null;
-        engine.render_callback_userdata = null;
         engine.ui_renderer = null;
         engine.ui_root = null;
         
@@ -531,12 +536,6 @@ pub const Engine = struct {
     pub fn getTime(self: *Engine) f32 {
         const current_time = std.time.milliTimestamp();
         return @as(f32, @floatFromInt(current_time - self.start_time)) / 1000.0;
-    }
-    
-    /// Set render callback for realtime resize (optional)
-    /// The callback will be invoked during window resize to render frames
-    pub fn setRenderCallback(self: *Engine, callback: *const fn (*Engine) anyerror!void) void {
-        self.render_callback = callback;
     }
     
     /// Handle window resize (recreate swapchain and framebuffers)
