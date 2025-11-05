@@ -10,7 +10,7 @@ pub const Oklch = struct {
     pub fn toRgba(self: Oklch) [4]f32 {
         // Convert hue from degrees to radians
         const h_rad = self.h * std.math.pi / 180.0;
-        
+
         // Convert OKLCH to OKLAB
         const a = self.c * @cos(h_rad);
         const b = self.c * @sin(h_rad);
@@ -459,4 +459,3 @@ pub fn stone(shade: u32) [4]f32 {
 // sRGB black (0.0) in linear space is 0.0 (no change at extremes)
 pub const black = [4]f32{ 0.0, 0.0, 0.0, 1.0 };
 pub const white = [4]f32{ 1.0, 1.0, 1.0, 1.0 };
-
