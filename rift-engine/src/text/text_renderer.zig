@@ -273,16 +273,20 @@ pub const TextRenderer = struct {
             const pixel_size_f = @as(f32, @floatFromInt(size));
 
             for (baked.glyphs) |glyph_meta| {
+                // Extend atlas sampling to include 1px padding for anti-aliasing
+                const padding = 1.0;
                 const glyph = font_mod.Glyph{
                     .unicode = glyph_meta.unicode,
-                    .atlas_x = glyph_meta.atlas_x,
-                    .atlas_y = glyph_meta.atlas_y,
-                    .atlas_width = glyph_meta.atlas_width,
-                    .atlas_height = glyph_meta.atlas_height,
-                    .plane_left = glyph_meta.bearing_x / pixel_size_f,
-                    .plane_bottom = -(glyph_meta.atlas_height - glyph_meta.bearing_y) / pixel_size_f,
-                    .plane_right = (glyph_meta.bearing_x + glyph_meta.atlas_width) / pixel_size_f,
-                    .plane_top = glyph_meta.bearing_y / pixel_size_f,
+                    // Sample slightly before/after the glyph in the atlas to capture anti-aliased edges
+                    .atlas_x = glyph_meta.atlas_x - padding,
+                    .atlas_y = glyph_meta.atlas_y - padding,
+                    .atlas_width = glyph_meta.atlas_width + padding * 2.0,
+                    .atlas_height = glyph_meta.atlas_height + padding * 2.0,
+                    // Extend plane to match the extended atlas sampling
+                    .plane_left = (glyph_meta.bearing_x - padding) / pixel_size_f,
+                    .plane_bottom = -(glyph_meta.atlas_height - glyph_meta.bearing_y + padding) / pixel_size_f,
+                    .plane_right = (glyph_meta.bearing_x + glyph_meta.atlas_width + padding) / pixel_size_f,
+                    .plane_top = (glyph_meta.bearing_y + padding) / pixel_size_f,
                     .advance = glyph_meta.advance / pixel_size_f,
                 };
 
