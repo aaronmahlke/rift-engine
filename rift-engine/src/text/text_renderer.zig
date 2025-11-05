@@ -58,7 +58,8 @@ pub const TextRenderer = struct {
     max_chars: usize,
 
     /// Common font sizes to pre-load into texture array
-    const FONT_SIZES = [_]u32{ 12, 14, 16, 18, 20, 24, 28, 32 };
+    /// Cover common UI sizes (12-32) and larger sizes for headings/titles (48-96)
+    const FONT_SIZES = [_]u32{ 12, 14, 16, 18, 20, 24, 28, 32, 48, 64, 96 };
 
     /// Initialize text renderer with pre-loaded font sizes in a texture array
     pub fn init(

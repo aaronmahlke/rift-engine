@@ -203,7 +203,7 @@ pub const UIRenderer = struct {
                             std.log.warn("Failed to get font metrics for {}px: {}", .{ pixel_size, err });
                             return;
                         };
-                        
+
                         // Metrics are already scaled to pixel_size
                         // ascent is positive (above baseline), descent is negative (below baseline)
                         // To center text: baseline_y = center_y + (ascent + descent) / 2
