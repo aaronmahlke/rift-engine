@@ -3,8 +3,7 @@ const Element = @import("element.zig").Element;
 const ElementType = @import("element.zig").ElementType;
 const c = @import("../c.zig");
 const TextRenderer = @import("../text/text_renderer.zig").TextRenderer;
-const BlockLayout = @import("block_layout.zig").BlockLayout;
-const FlexLayout = @import("flex_layout.zig").FlexLayout;
+const LayoutEngine = @import("layout_engine.zig").LayoutEngine;
 const TextMeasure = @import("text_measure.zig").TextMeasure;
 
 /// Push constants for UI rectangles
@@ -28,9 +27,12 @@ pub const UIRenderer = struct {
     // Text renderer (optional, for text elements)
     text_renderer: ?*TextRenderer,
 
-    // Layout engines
-    block_layout: BlockLayout,
-    flex_layout: FlexLayout,
+    // Layout engine
+    layout_engine: LayoutEngine,
+    
+    // Viewport dimensions for layout
+    viewport_width: f32,
+    viewport_height: f32,
 
     pub fn init(allocator: std.mem.Allocator, device: c.VkDevice, render_pass: c.VkRenderPass, text_renderer: ?*TextRenderer) !UIRenderer {
         // Create pipeline layout with push constants
@@ -67,22 +69,26 @@ pub const UIRenderer = struct {
             .pipeline = pipeline,
             .pipeline_layout = pipeline_layout,
             .text_renderer = text_renderer,
-            .block_layout = BlockLayout.init(text_measure),
-            .flex_layout = FlexLayout.init(text_measure),
+            .layout_engine = LayoutEngine.init(allocator, text_measure),
+            .viewport_width = 1280.0, // Default, will be updated in render()
+            .viewport_height = 720.0,
         };
     }
 
     pub fn deinit(self: *UIRenderer) void {
+        self.layout_engine.deinit();
         c.vkDestroyPipeline(self.device, self.pipeline, null);
         c.vkDestroyPipelineLayout(self.device, self.pipeline_layout, null);
     }
 
     /// Render a UI tree starting from root
     pub fn render(self: *UIRenderer, root: *Element, command_buffer: c.VkCommandBuffer, width: u32, height: u32) !void {
-        // Layout pass - use Flexbox layout (default)
-        const viewport_width = @as(f32, @floatFromInt(width));
-        const viewport_height = @as(f32, @floatFromInt(height));
-        self.flex_layout.layout(root, viewport_width, viewport_height, 0, 0);
+        // Update viewport dimensions
+        self.viewport_width = @as(f32, @floatFromInt(width));
+        self.viewport_height = @as(f32, @floatFromInt(height));
+        
+        // Layout pass - use new multi-pass layout engine
+        try self.layout_engine.layout(root, self.viewport_width, self.viewport_height);
 
         // Bind pipeline
         c.vkCmdBindPipeline(command_buffer, c.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline);
@@ -111,18 +117,16 @@ pub const UIRenderer = struct {
                 // Draw text (if text renderer available)
                 if (self.text_renderer) |tr| {
                     if (elem.text_content) |text| {
-                        // Text rendering uses baseline coordinates
-                        // Center text vertically: baseline is positioned so that the visual
-                        // center of the text ((ascent + descent)/2) aligns with content box center
-                        // In top-left coords: baseline = center + (ascent + descent) / 2
+                        // Text should render at border position (not content position)
+                        // because text elements don't have "content" - they ARE the content
                         const ascent = tr.font.ascent * elem.style.font_size;
                         const descent = tr.font.descent * elem.style.font_size;
-                        const baseline_y = elem.layout.content_y + elem.layout.content_height * 0.5 + (ascent + descent) * 0.5;
+                        const baseline_y = elem.layout.border_y + elem.layout.border_height * 0.5 + (ascent + descent) * 0.5;
 
                         try tr.drawText(
                             command_buffer,
                             text,
-                            elem.layout.content_x,
+                            elem.layout.border_x,
                             baseline_y,
                             elem.style.font_size,
                             elem.style.text_color,

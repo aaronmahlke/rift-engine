@@ -1,5 +1,13 @@
 /// Computed layout for an element (output from layout engine)
 pub const Layout = struct {
+    /// Measured intrinsic size (from Pass 1)
+    measured_width: f32 = 0.0,
+    measured_height: f32 = 0.0,
+    
+    /// Resolved dimensions after sizing passes (from Pass 2 & 3)
+    resolved_width: f32 = 0.0,
+    resolved_height: f32 = 0.0,
+    
     /// Content box position (inside padding and border)
     content_x: f32 = 0.0,
     content_y: f32 = 0.0,

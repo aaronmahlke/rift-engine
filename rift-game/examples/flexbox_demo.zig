@@ -24,7 +24,7 @@ pub fn main() !void {
 
     // Flexbox layout demo!
     const root = try builder.box(.{
-        .width = ui.px(1200),
+        .width = ui.auto(),
         .height = ui.auto(),
         .background_color = .{ 0.05, 0.05, 0.05, 1.0 },
         .padding = 20,
@@ -59,6 +59,7 @@ pub fn main() !void {
                 .flex_direction = .row,
                 .justify_content = .space_between,
                 .gap = 10,
+                .padding = 10,
                 .children = &.{
                     try builder.box(.{
                         .flex_grow = 1,

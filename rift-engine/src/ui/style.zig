@@ -49,6 +49,12 @@ pub const Style = struct {
     /// Height
     height: SizeValue = .auto,
     
+    /// Min/max size constraints
+    min_width: f32 = 0.0,
+    max_width: f32 = std.math.inf(f32),
+    min_height: f32 = 0.0,
+    max_height: f32 = std.math.inf(f32),
+    
     /// Margin (spacing outside the element)
     margin_top: f32 = 0.0,
     margin_right: f32 = 0.0,
