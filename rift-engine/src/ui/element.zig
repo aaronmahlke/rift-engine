@@ -244,7 +244,20 @@ pub const Element = struct {
 
             // Only call listeners for this event type
             if (listener.event_type_id == type_id) {
-                listener.invoke(listener.handler_ptr, self, event_data, listener.context);
+                // Check if listener phase matches event phase
+                const should_invoke = blk: {
+                    if (listener.use_capture) {
+                        // Capturing listeners only fire during capturing phase
+                        break :blk event_data.base.phase == .capturing;
+                    } else {
+                        // Bubbling listeners fire during at-target and bubbling phases
+                        break :blk event_data.base.phase == .at_target or event_data.base.phase == .bubbling;
+                    }
+                };
+                
+                if (should_invoke) {
+                    listener.invoke(listener.handler_ptr, self, event_data, listener.context);
+                }
             }
         }
     }

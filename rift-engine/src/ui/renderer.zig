@@ -230,6 +230,82 @@ pub const UIRenderer = struct {
         return null;
     }
     
+    /// Build path from root to target element (for propagation)
+    fn buildPath(allocator: std.mem.Allocator, root: *Element, target: *Element) !std.ArrayList(*Element) {
+        var path = std.ArrayList(*Element){};
+        errdefer path.deinit(allocator);
+        
+        // Build path from target up to root
+        var current: ?*Element = target;
+        while (current) |elem| {
+            try path.insert(allocator, 0, elem); // Insert at beginning
+            current = elem.parent;
+            if (current == root or current == null) break;
+        }
+        
+        // Add root if we haven't already
+        if (path.items.len == 0 or path.items[0] != root) {
+            try path.insert(allocator, 0, root);
+        }
+        
+        return path;
+    }
+    
+    /// Dispatch event with proper propagation (capturing → at-target → bubbling)
+    fn dispatchEventWithPropagation(
+        allocator: std.mem.Allocator,
+        root: *Element,
+        target: *Element,
+        comptime EventType: type,
+        event_data: *EventType,
+    ) !void {
+        // Build propagation path
+        var path = try buildPath(allocator, root, target);
+        defer path.deinit(allocator);
+        
+        // Phase 1: Capturing (root → target, excluding target)
+        event_data.base.phase = .capturing;
+        for (path.items) |elem| {
+            if (elem == target) break; // Stop before target
+            if (event_data.base.propagation_stopped) break;
+            
+            event_data.base.current_target = elem;
+            elem.dispatchEvent(EventType, event_data);
+        }
+        
+        // Phase 2: At-target
+        if (!event_data.base.propagation_stopped) {
+            event_data.base.phase = .at_target;
+            event_data.base.current_target = target;
+            target.dispatchEvent(EventType, event_data);
+        }
+        
+        // Phase 3: Bubbling (target → root, excluding target)
+        if (!event_data.base.propagation_stopped) {
+            event_data.base.phase = .bubbling;
+            var i = path.items.len;
+            while (i > 0) {
+                i -= 1;
+                const elem = path.items[i];
+                if (elem == target) continue; // Skip target (already handled)
+                if (event_data.base.propagation_stopped) break;
+                
+                event_data.base.current_target = elem;
+                elem.dispatchEvent(EventType, event_data);
+            }
+        }
+    }
+    
+    /// Check if `child` is a descendant of `ancestor`
+    fn isDescendantOf(child: *Element, ancestor: *Element) bool {
+        var current = child.parent;
+        while (current) |elem| {
+            if (elem == ancestor) return true;
+            current = elem.parent;
+        }
+        return false;
+    }
+    
     /// Check if point is inside element (including border radius)
     fn pointInElement(elem: *Element, x: f32, y: f32) bool {
         const layout = elem.layout;
@@ -289,26 +365,47 @@ pub const UIRenderer = struct {
         
         // Handle hover state changes
         if (hit_elem != self.hovered_element) {
-            // Mouse left previous element
-            if (self.hovered_element) |prev| {
-                prev.is_hovered = false;
-                var leave_event = event.MouseLeaveEvent{
-                    .base = .{ .target = prev },
-                    .x = x,
-                    .y = y,
-                };
-                prev.dispatchEvent(event.MouseLeaveEvent, &leave_event);
+            const prev = self.hovered_element;
+            const new = hit_elem;
+            
+            // Determine which elements to fire enter/leave on
+            // Only fire if we're actually crossing element boundaries (not parent/child)
+            const should_fire_leave = if (prev) |p| blk: {
+                // Don't fire leave if new element is a child of prev
+                break :blk new == null or !isDescendantOf(new.?, p);
+            } else false;
+            
+            const should_fire_enter = if (new) |n| blk: {
+                // Don't fire enter if new element is parent of prev (mouse was already "in" it)
+                break :blk prev == null or !isDescendantOf(prev.?, n);
+            } else false;
+            
+            // Mouse left previous element (only if truly leaving, not entering a child)
+            if (should_fire_leave) {
+                if (prev) |p| {
+                    p.is_hovered = false;
+                    var leave_event = event.MouseLeaveEvent{
+                        .base = .{ .target = p },
+                        .x = x,
+                        .y = y,
+                    };
+                    // MouseLeave does NOT bubble (direct dispatch only)
+                    p.dispatchEvent(event.MouseLeaveEvent, &leave_event);
+                }
             }
             
-            // Mouse entered new element
-            if (hit_elem) |new| {
-                new.is_hovered = true;
-                var enter_event = event.MouseEnterEvent{
-                    .base = .{ .target = new },
-                    .x = x,
-                    .y = y,
-                };
-                new.dispatchEvent(event.MouseEnterEvent, &enter_event);
+            // Mouse entered new element (only if truly entering, not leaving a child)
+            if (should_fire_enter) {
+                if (new) |n| {
+                    n.is_hovered = true;
+                    var enter_event = event.MouseEnterEvent{
+                        .base = .{ .target = n },
+                        .x = x,
+                        .y = y,
+                    };
+                    // MouseEnter does NOT bubble (direct dispatch only)
+                    n.dispatchEvent(event.MouseEnterEvent, &enter_event);
+                }
             }
             
             self.hovered_element = hit_elem;
@@ -324,7 +421,10 @@ pub const UIRenderer = struct {
                 .delta_y = delta_y,
                 .buttons = 0, // TODO: track button state
             };
-            elem.dispatchEvent(event.MouseMoveEvent, &move_event);
+            dispatchEventWithPropagation(self.allocator, root, elem, event.MouseMoveEvent, &move_event) catch {
+                // Allocation failed, fall back to direct dispatch
+                elem.dispatchEvent(event.MouseMoveEvent, &move_event);
+            };
         }
     }
     
@@ -344,7 +444,10 @@ pub const UIRenderer = struct {
                 .button = button,
                 .buttons = @as(u32, 1) << @intCast(button), // TODO: track all buttons
             };
-            elem.dispatchEvent(event.MouseDownEvent, &down_event);
+            dispatchEventWithPropagation(self.allocator, root, elem, event.MouseDownEvent, &down_event) catch {
+                // Allocation failed, fall back to direct dispatch
+                elem.dispatchEvent(event.MouseDownEvent, &down_event);
+            };
             
             // Handle focus
             if (elem.focusable) {
@@ -355,7 +458,10 @@ pub const UIRenderer = struct {
                             .base = .{ .target = prev },
                             .related_target = elem,
                         };
-                        prev.dispatchEvent(event.BlurEvent, &blur_event);
+                        dispatchEventWithPropagation(self.allocator, root, prev, event.BlurEvent, &blur_event) catch {
+                            // Allocation failed, fall back to direct dispatch
+                            prev.dispatchEvent(event.BlurEvent, &blur_event);
+                        };
                     }
                 }
                 elem.is_focused = true;
@@ -364,7 +470,10 @@ pub const UIRenderer = struct {
                     .base = .{ .target = elem },
                     .related_target = self.focused_element,
                 };
-                elem.dispatchEvent(event.FocusEvent, &focus_event);
+                dispatchEventWithPropagation(self.allocator, root, elem, event.FocusEvent, &focus_event) catch {
+                    // Allocation failed, fall back to direct dispatch
+                    elem.dispatchEvent(event.FocusEvent, &focus_event);
+                };
             }
         }
     }
@@ -382,7 +491,10 @@ pub const UIRenderer = struct {
                 .button = button,
                 .buttons = 0, // TODO: track remaining buttons
             };
-            elem.dispatchEvent(event.MouseUpEvent, &up_event);
+            dispatchEventWithPropagation(self.allocator, root, elem, event.MouseUpEvent, &up_event) catch {
+                // Allocation failed, fall back to direct dispatch
+                elem.dispatchEvent(event.MouseUpEvent, &up_event);
+            };
         }
         
         // If this is the pressed element, dispatch click
@@ -396,7 +508,10 @@ pub const UIRenderer = struct {
                     .button = button,
                     .buttons = 0,
                 };
-                pressed.dispatchEvent(event.ClickEvent, &click_event);
+                dispatchEventWithPropagation(self.allocator, root, pressed, event.ClickEvent, &click_event) catch {
+                    // Allocation failed, fall back to direct dispatch
+                    pressed.dispatchEvent(event.ClickEvent, &click_event);
+                };
             }
             self.pressed_element = null;
         }

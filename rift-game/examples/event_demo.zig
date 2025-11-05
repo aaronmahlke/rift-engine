@@ -244,9 +244,13 @@ fn handleButtonFocus(elem: *ui.Element, evt: *ui.FocusEvent, context: ?*anyopaqu
     _ = evt;
     _ = context;
 
-    // Add white border on focus
-    elem.style.border_width = 3.0;
-    elem.style.border_color = ui.white;
+    // Brighten background on focus (visual feedback)
+    const color = elem.style.background_color;
+    var brightened = color;
+    brightened[0] = @min(1.0, color[0] * 1.3);
+    brightened[1] = @min(1.0, color[1] * 1.3);
+    brightened[2] = @min(1.0, color[2] * 1.3);
+    elem.style.background_color = brightened;
     std.debug.print("Button focused!\n", .{});
 }
 
@@ -254,7 +258,12 @@ fn handleButtonBlur(elem: *ui.Element, evt: *ui.BlurEvent, context: ?*anyopaque)
     _ = evt;
     _ = context;
 
-    // Remove border on blur
-    elem.style.border_width = 0.0;
+    // Darken background on blur (restore)
+    const color = elem.style.background_color;
+    var darkened = color;
+    darkened[0] = color[0] / 1.3;
+    darkened[1] = color[1] / 1.3;
+    darkened[2] = color[2] / 1.3;
+    elem.style.background_color = darkened;
     std.debug.print("Button blurred!\n", .{});
 }
