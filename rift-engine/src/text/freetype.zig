@@ -79,13 +79,13 @@ pub const Face = struct {
 
         const bitmap = &self.face.*.glyph.*.bitmap;
         const buffer_size = @as(usize, @intCast(bitmap.rows)) * @as(usize, @intCast(@abs(bitmap.pitch)));
-        
+
         // Handle glyphs with no pixels (e.g., space)
         const buffer_slice = if (bitmap.buffer != null and buffer_size > 0)
             bitmap.buffer[0..buffer_size]
         else
             &[_]u8{}; // Empty slice for glyphs with no visual representation
-        
+
         return Bitmap{
             .buffer = buffer_slice,
             .width = bitmap.width,

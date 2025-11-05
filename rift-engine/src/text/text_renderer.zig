@@ -353,12 +353,14 @@ pub const TextRenderer = struct {
         }
 
         const font = self.fonts.get(best_size) orelse return error.FontNotLoaded;
-        const scale = @as(f32, @floatFromInt(pixel_size)) / @as(f32, @floatFromInt(best_size));
+        // Font metrics are normalized (divided by pixel_size when stored)
+        // So we multiply by the REQUESTED pixel_size to get absolute pixel values
+        const pixel_size_f = @as(f32, @floatFromInt(pixel_size));
 
         return .{
-            .ascent = font.ascent * scale,
-            .descent = font.descent * scale,
-            .line_height = font.line_height * scale,
+            .ascent = font.ascent * pixel_size_f,
+            .descent = font.descent * pixel_size_f,
+            .line_height = font.line_height * pixel_size_f,
         };
     }
 

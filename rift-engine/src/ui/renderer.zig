@@ -203,9 +203,13 @@ pub const UIRenderer = struct {
                             std.log.warn("Failed to get font metrics for {}px: {}", .{ pixel_size, err });
                             return;
                         };
-                        const ascent = metrics.ascent * scaled_font_size;
-                        const descent = metrics.descent * scaled_font_size;
-                        const baseline_y = elem.layout.border_y + elem.layout.border_height * 0.5 + (ascent + descent) * 0.5;
+                        
+                        // Metrics are already scaled to pixel_size
+                        // ascent is positive (above baseline), descent is negative (below baseline)
+                        // To center text: baseline_y = center_y + (ascent + descent) / 2
+                        // This accounts for ascent pushing UP and descent pulling DOWN from baseline
+                        const center_y = elem.layout.border_y + elem.layout.border_height * 0.5;
+                        const baseline_y = center_y + (metrics.ascent + metrics.descent) * 0.5;
 
                         try tr.drawText(
                             command_buffer,
