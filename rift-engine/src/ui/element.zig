@@ -254,7 +254,7 @@ pub const Element = struct {
                         break :blk event_data.base.phase == .at_target or event_data.base.phase == .bubbling;
                     }
                 };
-                
+
                 if (should_invoke) {
                     listener.invoke(listener.handler_ptr, self, event_data, listener.context);
                 }
