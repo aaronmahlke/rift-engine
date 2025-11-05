@@ -504,6 +504,13 @@ pub const Engine = struct {
         const current_time = std.time.milliTimestamp();
         const time = @as(f32, @floatFromInt(current_time - self.start_time)) / 1000.0;
 
+        // Update content scale every frame (window may have moved to different monitor)
+        var scale_x: f32 = 1.0;
+        var scale_y: f32 = 1.0;
+        c.glfwGetWindowContentScale(self.window, &scale_x, &scale_y);
+        self.content_scale_x = scale_x;
+        self.content_scale_y = scale_y;
+
         // Handle throttled realtime resize
         if (self.resize_pending) {
             const time_since_last_recreation = current_time - self.last_swapchain_recreation_time;

@@ -142,6 +142,7 @@ pub const UIRenderer = struct {
         // Layout pass - convert pixels to points for DPI-independent layout
         const layout_width = self.viewport_width / content_scale;
         const layout_height = self.viewport_height / content_scale;
+
         try self.layout_engine.layout(root, layout_width, layout_height);
 
         // Scale all layout results back to pixels for rendering
@@ -206,8 +207,8 @@ pub const UIRenderer = struct {
 
                         // Metrics are already scaled to pixel_size
                         // ascent is positive (above baseline), descent is negative (below baseline)
+                        // In screen coords (Y down): visual_center = baseline_y - (ascent + descent) / 2
                         // To center text: baseline_y = center_y + (ascent + descent) / 2
-                        // This accounts for ascent pushing UP and descent pulling DOWN from baseline
                         const center_y = elem.layout.border_y + elem.layout.border_height * 0.5;
                         const baseline_y = center_y + (metrics.ascent + metrics.descent) * 0.5;
 
