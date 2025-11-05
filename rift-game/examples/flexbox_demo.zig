@@ -62,7 +62,8 @@ pub fn main() !void {
                 .padding = 10,
                 .children = &.{
                     try builder.box(.{
-                        .flex_grow = 1,
+                        // .flex_grow = 1,
+                        .width = ui.percent(0.5),
                         .background_color = .{ 0.3, 0.2, 0.4, 1.0 },
                         .padding = 15,
                         .children = &.{
