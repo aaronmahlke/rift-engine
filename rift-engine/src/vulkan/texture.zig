@@ -460,11 +460,11 @@ pub fn createArrayFromLayers(
     if (result != c.VK_SUCCESS) return error.ImageViewCreationFailed;
     errdefer c.vkDestroyImageView(device, view, null);
     
-    // Create sampler
+    // Create sampler with NEAREST filtering for crisp text (no blur)
     const sampler_info = c.VkSamplerCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-        .magFilter = c.VK_FILTER_LINEAR,
-        .minFilter = c.VK_FILTER_LINEAR,
+        .magFilter = c.VK_FILTER_NEAREST,
+        .minFilter = c.VK_FILTER_NEAREST,
         .addressModeU = c.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeV = c.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeW = c.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -474,7 +474,7 @@ pub fn createArrayFromLayers(
         .unnormalizedCoordinates = c.VK_FALSE,
         .compareEnable = c.VK_FALSE,
         .compareOp = c.VK_COMPARE_OP_ALWAYS,
-        .mipmapMode = c.VK_SAMPLER_MIPMAP_MODE_LINEAR,
+        .mipmapMode = c.VK_SAMPLER_MIPMAP_MODE_NEAREST,
         .mipLodBias = 0.0,
         .minLod = 0.0,
         .maxLod = 0.0,

@@ -508,6 +508,12 @@ pub const Engine = struct {
         var scale_x: f32 = 1.0;
         var scale_y: f32 = 1.0;
         c.glfwGetWindowContentScale(self.window, &scale_x, &scale_y);
+        
+        // Debug: log when scale changes
+        if (scale_x != self.content_scale_x or scale_y != self.content_scale_y) {
+            std.log.info("Content scale changed: {d:.1}x{d:.1} -> {d:.1}x{d:.1}", .{ self.content_scale_x, self.content_scale_y, scale_x, scale_y });
+        }
+        
         self.content_scale_x = scale_x;
         self.content_scale_y = scale_y;
 
