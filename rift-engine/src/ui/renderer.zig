@@ -171,12 +171,12 @@ pub const UIRenderer = struct {
     fn renderElement(self: *UIRenderer, elem: *Element, command_buffer: c.VkCommandBuffer, width: u32, height: u32) !void {
         switch (elem.element_type) {
             .box => {
-                // Draw background rectangle
+                // Draw background rectangle with DPI-scaled border radius
                 const border_radius = [4]f32{
-                    elem.style.border_radius.top_left,
-                    elem.style.border_radius.top_right,
-                    elem.style.border_radius.bottom_right,
-                    elem.style.border_radius.bottom_left,
+                    elem.style.border_radius.top_left * self.content_scale,
+                    elem.style.border_radius.top_right * self.content_scale,
+                    elem.style.border_radius.bottom_right * self.content_scale,
+                    elem.style.border_radius.bottom_left * self.content_scale,
                 };
                 try self.drawRect(
                     command_buffer,

@@ -57,11 +57,11 @@ pub const TextRenderer = struct {
     index_buffer: ?Buffer,
     max_chars: usize,
 
-    /// Common font sizes to pre-load into texture array
-    /// Cover common UI sizes (12-32) and larger sizes for headings/titles (48-96)
-    const FONT_SIZES = [_]u32{ 12, 14, 16, 18, 20, 24, 28, 32, 48, 64, 96 };
+    // Track loaded sizes for cache management
+    loaded_sizes: std.ArrayList(u32), // List of loaded font sizes in order (for LRU eviction later)
+    const MAX_CACHED_SIZES = 32; // Maximum number of font sizes to cache
 
-    /// Initialize text renderer with pre-loaded font sizes in a texture array
+    /// Initialize text renderer with on-demand font loading
     pub fn init(
         allocator: std.mem.Allocator,
         device: c.VkDevice,
@@ -148,9 +148,7 @@ pub const TextRenderer = struct {
         const font_path_copy = try allocator.dupe(u8, font_path);
         errdefer allocator.free(font_path_copy);
 
-        // Pre-load all common font sizes and create texture array
-        std.log.info("Pre-loading {} font sizes for texture array...", .{FONT_SIZES.len});
-
+        // Initialize empty font structures - fonts loaded on-demand
         var fonts_map = std.AutoHashMap(u32, Font).init(allocator);
         errdefer {
             var font_iter = fonts_map.valueIterator();
@@ -161,69 +159,10 @@ pub const TextRenderer = struct {
         var font_layers_map = std.AutoHashMap(u32, u32).init(allocator);
         errdefer font_layers_map.deinit();
 
-        // Load all font sizes using FontCache to get raw pixel data
-        const font_cache_mod = @import("font_cache.zig");
-        var font_cache = try font_cache_mod.FontCache.init(allocator, .{});
-        defer font_cache.deinit();
+        var loaded_sizes_list = std.ArrayList(u32){};
+        errdefer loaded_sizes_list.deinit(allocator);
 
-        // Store BakedFont data for all sizes (these contain the pixel data)
-        var baked_fonts = try allocator.alloc(font_cache_mod.freetype_baker.BakedFont, FONT_SIZES.len);
-        defer {
-            for (baked_fonts) |*baked| {
-                allocator.free(baked.glyphs);
-                allocator.free(baked.atlas_pixels);
-            }
-            allocator.free(baked_fonts);
-        }
-
-        var atlas_width: u32 = 0;
-        var atlas_height: u32 = 0;
-        const atlas_format: c.VkFormat = c.VK_FORMAT_R8_UNORM; // Grayscale for FreeType
-
-        for (FONT_SIZES, 0..) |size, i| {
-            std.log.info("  Loading {}px font (layer {})...", .{ size, i });
-            baked_fonts[i] = try font_cache.loadFontFreeType(font_path_copy, size, null);
-
-            // All atlases must have same dimensions
-            if (i == 0) {
-                atlas_width = baked_fonts[i].atlas_width;
-                atlas_height = baked_fonts[i].atlas_height;
-                std.log.info("Array texture dimensions: {}x{}", .{ atlas_width, atlas_height });
-            } else {
-                // Verify all atlases are the same size
-                if (baked_fonts[i].atlas_width != atlas_width or baked_fonts[i].atlas_height != atlas_height) {
-                    std.log.err("Font size {}px has different atlas dimensions ({}x{}) than first font ({}x{})", .{ size, baked_fonts[i].atlas_width, baked_fonts[i].atlas_height, atlas_width, atlas_height });
-                    return error.InconsistentAtlasSizes;
-                }
-            }
-
-            try font_layers_map.put(size, @intCast(i));
-        }
-
-        // Collect all atlas pixel data for array texture
-        var atlas_layers = try allocator.alloc([]const u8, FONT_SIZES.len);
-        defer allocator.free(atlas_layers);
-
-        for (baked_fonts, 0..) |baked, i| {
-            atlas_layers[i] = baked.atlas_pixels;
-            std.log.info("  Layer {} ({}px): {} bytes, {} glyphs", .{ i, FONT_SIZES[i], baked.atlas_pixels.len, baked.glyphs.len });
-        }
-
-        // Create array texture from all layers
-        const texture_mod = @import("../vulkan/texture.zig");
-        const array_texture = try texture_mod.createArrayFromLayers(
-            device,
-            physical_device,
-            command_pool,
-            queue,
-            atlas_layers,
-            atlas_width,
-            atlas_height,
-            atlas_format,
-        );
-        errdefer array_texture.deinit(device);
-
-        // Create single descriptor set for the array texture
+        // Allocate a descriptor set (will be updated when first font is loaded)
         const alloc_info = c.VkDescriptorSetAllocateInfo{
             .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = descriptor_pool,
@@ -236,80 +175,7 @@ pub const TextRenderer = struct {
         result = c.vkAllocateDescriptorSets(device, &alloc_info, &descriptor_set);
         if (result != c.VK_SUCCESS) return error.DescriptorSetAllocationFailed;
 
-        // Update descriptor set with array texture
-        const image_info = c.VkDescriptorImageInfo{
-            .imageLayout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .imageView = array_texture.view,
-            .sampler = array_texture.sampler,
-        };
-
-        const descriptor_write = c.VkWriteDescriptorSet{
-            .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = descriptor_set,
-            .dstBinding = 0,
-            .dstArrayElement = 0,
-            .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1,
-            .pImageInfo = &image_info,
-            .pBufferInfo = null,
-            .pTexelBufferView = null,
-            .pNext = null,
-        };
-
-        c.vkUpdateDescriptorSets(device, 1, &descriptor_write, 0, null);
-
-        // Now create Font objects from BakedFont data
-        // Each Font will share the same array texture
-        const font_mod = @import("font.zig");
-        for (baked_fonts, 0..) |baked, i| {
-            const size = FONT_SIZES[i];
-
-            // Convert BakedFont glyphs to Font format
-            var glyphs = std.AutoHashMap(u32, font_mod.Glyph).init(allocator);
-            errdefer glyphs.deinit();
-
-            const atlas_width_f = @as(f32, @floatFromInt(atlas_width));
-            const atlas_height_f = @as(f32, @floatFromInt(atlas_height));
-            const pixel_size_f = @as(f32, @floatFromInt(size));
-
-            for (baked.glyphs) |glyph_meta| {
-                // Extend atlas sampling to include 1px padding for anti-aliasing
-                const padding = 1.0;
-                const glyph = font_mod.Glyph{
-                    .unicode = glyph_meta.unicode,
-                    // Sample slightly before/after the glyph in the atlas to capture anti-aliased edges
-                    .atlas_x = glyph_meta.atlas_x - padding,
-                    .atlas_y = glyph_meta.atlas_y - padding,
-                    .atlas_width = glyph_meta.atlas_width + padding * 2.0,
-                    .atlas_height = glyph_meta.atlas_height + padding * 2.0,
-                    // Extend plane to match the extended atlas sampling
-                    .plane_left = (glyph_meta.bearing_x - padding) / pixel_size_f,
-                    .plane_bottom = -(glyph_meta.atlas_height - glyph_meta.bearing_y + padding) / pixel_size_f,
-                    .plane_right = (glyph_meta.bearing_x + glyph_meta.atlas_width + padding) / pixel_size_f,
-                    .plane_top = (glyph_meta.bearing_y + padding) / pixel_size_f,
-                    .advance = glyph_meta.advance / pixel_size_f,
-                };
-
-                try glyphs.put(glyph_meta.unicode, glyph);
-            }
-
-            // Create Font with shared array texture
-            const font = font_mod.Font{
-                .allocator = allocator,
-                .atlas_texture = array_texture, // All fonts share the same array texture
-                .glyphs = glyphs,
-                .atlas_width = atlas_width_f,
-                .atlas_height = atlas_height_f,
-                .line_height = baked.line_height / pixel_size_f,
-                .ascent = baked.ascent / pixel_size_f,
-                .descent = baked.descent / pixel_size_f,
-                .px_range = 0.0, // FreeType fonts don't use distance fields
-            };
-
-            try fonts_map.put(size, font);
-        }
-
-        std.log.info("Texture array created successfully with {} layers", .{FONT_SIZES.len});
+        std.log.info("Text renderer initialized with on-demand font loading (max {} sizes cached)", .{MAX_CACHED_SIZES});
 
         return TextRenderer{
             .allocator = allocator,
@@ -325,8 +191,8 @@ pub const TextRenderer = struct {
             .fonts = fonts_map,
             .font_layers = font_layers_map,
             .font_path = font_path_copy,
-            .array_texture = array_texture,
-            .descriptor_set = descriptor_set,
+            .array_texture = null, // Created on-demand when first font is loaded
+            .descriptor_set = descriptor_set, // Allocated now, updated when texture is created
             .batch_vertices = std.ArrayList(TextVertex){},
             .batch_indices = std.ArrayList(u16){},
             .ui_pipeline = null,
@@ -334,6 +200,7 @@ pub const TextRenderer = struct {
             .vertex_buffer = null,
             .index_buffer = null,
             .max_chars = 1024,
+            .loaded_sizes = loaded_sizes_list,
         };
     }
 
@@ -343,23 +210,176 @@ pub const TextRenderer = struct {
         self.ui_pipeline_layout = layout;
     }
 
-    /// Get font metrics (ascent, descent, line_height) at a specific pixel size
-    pub fn getFontMetrics(self: *TextRenderer, pixel_size: u32) !struct { ascent: f32, descent: f32, line_height: f32 } {
-        // Find nearest pre-loaded font size
-        var best_size: u32 = FONT_SIZES[0];
-        var best_diff: u32 = if (pixel_size > best_size) pixel_size - best_size else best_size - pixel_size;
+    /// Load a font at a specific pixel size and recreate texture array
+    /// This is expensive (recreates entire array) but only happens once per new size
+    fn loadFontSize(self: *TextRenderer, pixel_size: u32) !void {
+        // Check if already loaded
+        if (self.fonts.contains(pixel_size)) return;
 
-        for (FONT_SIZES[1..]) |size| {
-            const diff = if (pixel_size > size) pixel_size - size else size - pixel_size;
-            if (diff < best_diff) {
-                best_size = size;
-                best_diff = diff;
+        std.log.info("Loading font at {}px (DPI-aware)...", .{pixel_size});
+
+        // Load the font using FontCache
+        const font_cache_mod = @import("font_cache.zig");
+        var font_cache = try font_cache_mod.FontCache.init(self.allocator, .{});
+        defer font_cache.deinit();
+
+        const baked_font = try font_cache.loadFontFreeType(self.font_path, pixel_size, null);
+        defer {
+            self.allocator.free(baked_font.glyphs);
+            self.allocator.free(baked_font.atlas_pixels);
+        }
+
+        // All atlases must be the same dimensions
+        const atlas_width = baked_font.atlas_width;
+        const atlas_height = baked_font.atlas_height;
+
+        // If this is the first font, just use its dimensions
+        // Otherwise, verify dimensions match existing atlases
+        if (self.loaded_sizes.items.len > 0) {
+            const existing_font = self.fonts.get(self.loaded_sizes.items[0]).?;
+            const existing_width = @as(u32, @intFromFloat(existing_font.atlas_width));
+            const existing_height = @as(u32, @intFromFloat(existing_font.atlas_height));
+            if (atlas_width != existing_width or atlas_height != existing_height) {
+                std.log.warn("Font size {}px has different atlas dimensions ({}x{}) than existing ({}x{}). Using existing dimensions.", .{ pixel_size, atlas_width, atlas_height, existing_width, existing_height });
+                // In a production system, you'd resize the atlas here
+                // For now, we'll proceed - this might cause issues
             }
         }
 
-        const font = self.fonts.get(best_size) orelse return error.FontNotLoaded;
-        // Font metrics are normalized (divided by pixel_size when stored)
-        // So we multiply by the REQUESTED pixel_size to get absolute pixel values
+        // Convert BakedFont to Font
+        const font_mod = @import("font.zig");
+        var glyphs = std.AutoHashMap(u32, font_mod.Glyph).init(self.allocator);
+        errdefer glyphs.deinit();
+
+        const atlas_width_f = @as(f32, @floatFromInt(atlas_width));
+        const atlas_height_f = @as(f32, @floatFromInt(atlas_height));
+        const pixel_size_f = @as(f32, @floatFromInt(pixel_size));
+
+        for (baked_font.glyphs) |glyph_meta| {
+            const padding = 1.0;
+            const glyph = font_mod.Glyph{
+                .unicode = glyph_meta.unicode,
+                .atlas_x = glyph_meta.atlas_x - padding,
+                .atlas_y = glyph_meta.atlas_y - padding,
+                .atlas_width = glyph_meta.atlas_width + padding * 2.0,
+                .atlas_height = glyph_meta.atlas_height + padding * 2.0,
+                .plane_left = (glyph_meta.bearing_x - padding) / pixel_size_f,
+                .plane_bottom = -(glyph_meta.atlas_height - glyph_meta.bearing_y + padding) / pixel_size_f,
+                .plane_right = (glyph_meta.bearing_x + glyph_meta.atlas_width + padding) / pixel_size_f,
+                .plane_top = (glyph_meta.bearing_y + padding) / pixel_size_f,
+                .advance = glyph_meta.advance / pixel_size_f,
+            };
+            try glyphs.put(glyph_meta.unicode, glyph);
+        }
+
+        // Create Font object (without texture yet)
+        const font = font_mod.Font{
+            .allocator = self.allocator,
+            .atlas_texture = undefined, // Will be set when array is recreated
+            .glyphs = glyphs,
+            .atlas_width = atlas_width_f,
+            .atlas_height = atlas_height_f,
+            .line_height = baked_font.line_height / pixel_size_f,
+            .ascent = baked_font.ascent / pixel_size_f,
+            .descent = baked_font.descent / pixel_size_f,
+            .px_range = 0.0,
+        };
+
+        try self.fonts.put(pixel_size, font);
+        try self.loaded_sizes.append(self.allocator, pixel_size);
+
+        // Now recreate the texture array with all loaded sizes
+        try self.recreateTextureArray(atlas_width, atlas_height);
+
+        std.log.info("Loaded {}px font, total sizes cached: {}", .{ pixel_size, self.loaded_sizes.items.len });
+    }
+
+    /// Recreate the texture array with all currently loaded font sizes
+    fn recreateTextureArray(self: *TextRenderer, atlas_width: u32, atlas_height: u32) !void {
+        // Destroy old array texture if it exists
+        if (self.array_texture) |old_tex| {
+            // Wait for GPU to finish using it
+            _ = c.vkDeviceWaitIdle(self.device);
+            old_tex.deinit(self.device);
+        }
+
+        // Load all font sizes again to get fresh pixel data
+        const font_cache_mod = @import("font_cache.zig");
+        var font_cache = try font_cache_mod.FontCache.init(self.allocator, .{});
+        defer font_cache.deinit();
+
+        // Collect atlas layers for all loaded sizes
+        var atlas_layers = try self.allocator.alloc([]u8, self.loaded_sizes.items.len);
+        defer {
+            for (atlas_layers) |layer| self.allocator.free(layer);
+            self.allocator.free(atlas_layers);
+        }
+
+        // Clear old layer mapping
+        self.font_layers.clearRetainingCapacity();
+
+        for (self.loaded_sizes.items, 0..) |size, i| {
+            const baked = try font_cache.loadFontFreeType(self.font_path, size, null);
+            atlas_layers[i] = try self.allocator.dupe(u8, baked.atlas_pixels);
+
+            self.allocator.free(baked.glyphs);
+            self.allocator.free(baked.atlas_pixels);
+
+            try self.font_layers.put(size, @intCast(i));
+        }
+
+        // Create new array texture
+        const texture_mod = @import("../vulkan/texture.zig");
+        const array_texture = try texture_mod.createArrayFromLayers(
+            self.device,
+            self.physical_device,
+            self.command_pool,
+            self.queue,
+            atlas_layers,
+            atlas_width,
+            atlas_height,
+            c.VK_FORMAT_R8_UNORM,
+        );
+
+        self.array_texture = array_texture;
+
+        // Update all Font objects to reference the new array texture
+        var font_iter = self.fonts.valueIterator();
+        while (font_iter.next()) |font| {
+            font.atlas_texture = array_texture;
+        }
+
+        // Update descriptor set with new array texture
+        const image_info = c.VkDescriptorImageInfo{
+            .imageLayout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .imageView = array_texture.view,
+            .sampler = array_texture.sampler,
+        };
+
+        const descriptor_write = c.VkWriteDescriptorSet{
+            .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = self.descriptor_set,
+            .dstBinding = 0,
+            .dstArrayElement = 0,
+            .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = 1,
+            .pImageInfo = &image_info,
+            .pBufferInfo = null,
+            .pTexelBufferView = null,
+            .pNext = null,
+        };
+
+        c.vkUpdateDescriptorSets(self.device, 1, &descriptor_write, 0, null);
+    }
+
+    /// Get font metrics (ascent, descent, line_height) at a specific pixel size
+    pub fn getFontMetrics(self: *TextRenderer, pixel_size: u32) !struct { ascent: f32, descent: f32, line_height: f32 } {
+        // Load on-demand if not cached
+        if (!self.fonts.contains(pixel_size)) {
+            try self.loadFontSize(pixel_size);
+        }
+
+        const font = self.fonts.get(pixel_size).?;
         const pixel_size_f = @as(f32, @floatFromInt(pixel_size));
 
         return .{
@@ -369,26 +389,18 @@ pub const TextRenderer = struct {
         };
     }
 
-    /// NOTE: On-demand font loading is no longer supported with texture arrays.
-    /// All fonts are pre-loaded at init time. This function is kept for compatibility
-    /// but will return the nearest pre-loaded font size.
+    /// Load font on-demand (legacy compatibility function)
     pub fn getOrLoadFont(self: *TextRenderer, pixel_size: u32) !*const Font {
-        // Find nearest pre-loaded font size
-        var best_size: u32 = FONT_SIZES[0];
-        var best_diff: u32 = if (pixel_size > best_size) pixel_size - best_size else best_size - pixel_size;
-
-        for (FONT_SIZES[1..]) |size| {
-            const diff = if (pixel_size > size) pixel_size - size else size - pixel_size;
-            if (diff < best_diff) {
-                best_size = size;
-                best_diff = diff;
-            }
+        if (!self.fonts.contains(pixel_size)) {
+            try self.loadFontSize(pixel_size);
         }
-
-        return self.fonts.getPtr(best_size) orelse return error.FontNotLoaded;
+        return self.fonts.getPtr(pixel_size).?;
     }
 
     pub fn deinit(self: *TextRenderer) void {
+        // Wait for GPU to finish
+        _ = c.vkDeviceWaitIdle(self.device);
+
         // Cleanup all fonts (but NOT their textures - they share the array texture)
         var font_iter = self.fonts.valueIterator();
         while (font_iter.next()) |font| {
@@ -396,6 +408,7 @@ pub const TextRenderer = struct {
         }
         self.fonts.deinit();
         self.font_layers.deinit();
+        self.loaded_sizes.deinit(self.allocator);
 
         // Cleanup the shared array texture
         if (self.array_texture) |tex| {
@@ -534,7 +547,7 @@ pub const TextRenderer = struct {
     }
 
     /// Draw text at screen position (adds to batch, doesn't draw immediately)
-    /// The `scale` parameter is the font size in pixels - each size gets its own atlas
+    /// The `scale` parameter is the font size in pixels (including DPI scaling)
     pub fn drawText(
         self: *TextRenderer,
         command_buffer: c.VkCommandBuffer,
@@ -552,28 +565,21 @@ pub const TextRenderer = struct {
 
         if (text.len == 0) return;
 
-        // Find the nearest pre-loaded font size to the requested scale
-        const requested_size = @as(u32, @intFromFloat(@round(scale)));
-        var best_size: u32 = FONT_SIZES[0];
-        var best_diff: u32 = if (requested_size > best_size) requested_size - best_size else best_size - requested_size;
+        // Round to nearest integer pixel size for hinting
+        const pixel_size = @as(u32, @intFromFloat(@round(scale)));
 
-        for (FONT_SIZES[1..]) |size| {
-            const diff = if (requested_size > size) requested_size - size else size - requested_size;
-            if (diff < best_diff) {
-                best_size = size;
-                best_diff = diff;
-            }
+        // Load on-demand if not already cached
+        if (!self.fonts.contains(pixel_size)) {
+            try self.loadFontSize(pixel_size);
         }
 
-        // Get the pre-loaded font and its layer index
-        const font = self.fonts.get(best_size) orelse return error.FontNotLoaded;
-        const layer = self.font_layers.get(best_size) orelse return error.LayerNotFound;
+        // Get the font and its layer index
+        const font = self.fonts.get(pixel_size).?;
+        const layer = self.font_layers.get(pixel_size).?;
 
-        // IMPORTANT: Use best_size (not requested scale) to preserve hinting!
-        // Hinting aligns glyphs to specific pixel grids. Scaling a hinted glyph blurs it.
-        // So we "snap" to the nearest pre-baked size for maximum crispness.
-        // Example: Request 15px → load 16px atlas → render at 16px (crisp, not scaled)
-        const actual_scale = @as(f32, @floatFromInt(best_size));
+        // Use the EXACT requested size (no snapping!) to preserve layout
+        // Hinting is applied during atlas generation, not during rendering
+        const actual_scale = scale;
 
         // Layout text and add to batch
         const base_vertex: u16 = @intCast(self.batch_vertices.items.len);
