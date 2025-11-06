@@ -569,10 +569,11 @@ pub const TextRenderer = struct {
         const font = self.fonts.get(best_size) orelse return error.FontNotLoaded;
         const layer = self.font_layers.get(best_size) orelse return error.LayerNotFound;
 
-        // Font metrics are already normalized to the font size, so we use the requested scale directly
-        // For example, if plane_left = 0.5 for a 20px font (10 pixels), and we want 32px text:
-        // We do: 0.5 * 32 = 16 pixels, which is the correct scaled size
-        const actual_scale = scale;
+        // IMPORTANT: Use best_size (not requested scale) to preserve hinting!
+        // Hinting aligns glyphs to specific pixel grids. Scaling a hinted glyph blurs it.
+        // So we "snap" to the nearest pre-baked size for maximum crispness.
+        // Example: Request 15px → load 16px atlas → render at 16px (crisp, not scaled)
+        const actual_scale = @as(f32, @floatFromInt(best_size));
 
         // Layout text and add to batch
         const base_vertex: u16 = @intCast(self.batch_vertices.items.len);

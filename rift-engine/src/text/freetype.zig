@@ -64,7 +64,8 @@ pub const Face = struct {
             return error.GlyphNotFound;
         }
 
-        const err = c.FT_Load_Glyph(self.face, glyph_index, c.FT_LOAD_DEFAULT);
+        // Use FT_LOAD_TARGET_LIGHT for better hinting (aligns glyphs to pixel grid)
+        const err = c.FT_Load_Glyph(self.face, glyph_index, c.FT_LOAD_TARGET_LIGHT);
         if (err != 0) {
             return error.LoadGlyphFailed;
         }
